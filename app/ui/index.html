@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Redakta — Offline UU PDP Redactor</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-mark">R</div>
+        <div>
+          <div class="brand-name">Redakta <span class="brand-sub">by NusaTerra</span></div>
+          <div class="brand-desc">Indonesian UU PDP (UU No. 27/2022) Offline Redactor</div>
+        </div>
+      </div>
+      <div class="status-group">
+        <span id="status-badge" class="pill pill-loading">Loading bundled INT8 ONNX...</span>
+        <span class="pill pill-airgap">100% Air-Gapped · Zero Cloud</span>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="pdf">Redact PDF (Digital &amp; Scanned)</button>
+      <button class="tab" data-tab="text">Quick Text Sandbox</button>
+    </nav>
+
+    <main class="main">
+      <!-- Shared Controls Sidebar -->
+      <aside class="sidebar">
+        <section class="card">
+          <h3>Sensitivity Dial</h3>
+          <div class="slider-row">
+            <input id="min-score" type="range" min="0.20" max="0.95" step="0.02" value="0.50" />
+            <span id="min-score-val" class="mono">0.50</span>
+          </div>
+          <div class="hint">
+            <strong>0.50</strong> Strict zero-leakage (recommended) · <strong>0.85+</strong> Conservative
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>OCR Mode (Scanned PDFs)</h3>
+          <select id="ocr-mode" class="select">
+            <option value="auto" selected>Auto (detect image-only scans)</option>
+            <option value="never">Digital only (skip OCR)</option>
+            <option value="always">Always run Tesseract OCR</option>
+          </select>
+          <div id="ocr-status" class="hint">Checking local Tesseract OCR...</div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h3>UU PDP Entity Classes (11)</h3>
+            <button id="toggle-all-btn" class="link-btn" type="button">Toggle all</button>
+          </div>
+          <div id="label-chips" class="chip-grid"></div>
+        </section>
+
+        <section class="card meta-card">
+          <div class="meta-row"><span>Model</span><span class="mono">redakta-pdp-278m</span></div>
+          <div class="meta-row"><span>Engine</span><span class="mono">Rust + ONNX INT8</span></div>
+          <div class="meta-row"><span>Network</span><span class="mono">Disabled (Offline)</span></div>
+        </section>
+      </aside>
+
+      <!-- Tab 1: PDF Redaction -->
+      <section id="panel-pdf" class="panel active">
+        <div id="dropzone" class="dropzone">
+          <div class="drop-icon">PDF</div>
+          <h2 id="selected-file-title">Drop a PDF here or choose a file</h2>
+          <p id="selected-file-path" class="muted">
+            Supports native digital PDFs and scanned photocopies. Files never leave this computer.
+          </p>
+          <div class="drop-actions">
+            <button id="pick-pdf-btn" class="btn btn-secondary" type="button">Choose PDF...</button>
+            <button id="run-pdf-btn" class="btn btn-primary" type="button" disabled>Redact PDF Offline</button>
+          </div>
+        </div>
+
+        <div id="pdf-progress" class="progress-banner hidden">
+          Running local INT8 ONNX inference &amp; forensic pixel-burn redaction...
+        </div>
+
+        <div id="pdf-error" class="error-banner hidden"></div>
+
+        <div id="pdf-result" class="result-wrap hidden">
+          <div class="stats-bar">
+            <div class="stat">
+              <div class="stat-val" id="res-total">0</div>
+              <div class="stat-lbl">PII Spans Redacted</div>
+            </div>
+            <div class="stat">
+              <div class="stat-val" id="res-pages">0</div>
+              <div class="stat-lbl">Pages Processed</div>
+            </div>
+            <div class="stat">
+              <div class="stat-val" id="res-time">0 ms</div>
+              <div class="stat-lbl">Total Offline Time</div>
+            </div>
+            <div class="stat-actions">
+              <button id="export-audit-btn" class="btn btn-secondary" type="button">Save Audit JSON</button>
+            </div>
+          </div>
+
+          <div class="output-path-box">
+            <span>Saved redacted PDF:</span>
+            <code id="res-out-path"></code>
+          </div>
+
+          <div id="res-breakdown" class="breakdown-row"></div>
+
+          <div class="preview-grid">
+            <div class="preview-box">
+              <div class="preview-hdr">Before (Page 1 Original)</div>
+              <img id="preview-before" alt="Before redaction preview" />
+            </div>
+            <div class="preview-box">
+              <div class="preview-hdr preview-hdr-after">After (Forensic Redacted)</div>
+              <img id="preview-after" alt="After redaction preview" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Quick Text Sandbox -->
+      <section id="panel-text" class="panel">
+        <div class="sandbox-card">
+          <div class="card-head">
+            <h3>Instant Offline Text Test</h3>
+            <button id="run-text-btn" class="btn btn-primary" type="button">Detect &amp; Redact Text</button>
+          </div>
+          <textarea id="sample-text" rows="7">SURAT KETERANGAN VERIFIKASI BANTUAN SOSIAL
+Nomor: 460/1084/DINSOS/2026 — DIPA 023.01.2.419283/2026
+
+Yang bertanda tangan di bawah ini menerangkan bahwa:
+Nama     : Dr. Hj. Siti Aminah, M.Si.
+NIK      : 3174051204850002
+No. KK   : 3273012405090011
+TTL      : Surakarta, 18 September 1987
+Alamat   : Jl. Melati Indah No. 12 RT 03/RW 04, Kel. Menteng, Jakarta Pusat
+No. HP   : 0812-3456-7890 | Email: siti.aminah87@gmail.com
+Rekening : 137-00-0987654-3 (Bank Mandiri)
+
+Rujukan pemeriksaan di RSUD Dr. Soetomo, Jl. Jenderal Sudirman Kav. 52, berdasarkan UU No. 27 Tahun 2022.
+Ditetapkan di Surabaya, 14 April 2026.</textarea>
+
+          <div id="text-meta" class="hint" style="margin-top:10px;">
+            Notice how citizen PII is redacted while public landmarks (RSUD Dr. Soetomo), DIPA budget codes, and the signing date (Surabaya, 14 April 2026) stay untouched.
+          </div>
+
+          <div class="sandbox-out-grid">
+            <div>
+              <h4>Detected Spans (Highlighted)</h4>
+              <div id="text-highlighted" class="text-out"></div>
+            </div>
+            <div>
+              <h4>Sanitized Output</h4>
+              <pre id="text-redacted" class="text-out mono"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="main.js"></script>
+</body>
+</html>

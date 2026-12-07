@@ -1,10 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Redakta",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "site.nusaterra.redakta",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../ui"
   },
   "app": {
     "withGlobalTauri": true,
