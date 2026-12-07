@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Default offline capabilities for Redakta","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

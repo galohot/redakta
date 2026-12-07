@@ -1,0 +1,15 @@
+[package]
+name = "redakta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Redakta by NusaTerra — Pure Rust GPUI Air-Gapped Indonesian UU PDP PDF Redactor"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+gpui-kit = "0.6.4"
+open = "5.3"
+redakta-core = { path = "../redakta-core" }
+rfd = "0.15"
+serde_json = "1.0"

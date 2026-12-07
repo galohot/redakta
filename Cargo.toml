@@ -1,16 +1,16 @@
 [workspace]
 members = [
     "crates/redakta-core",
-    "app/src-tauri",
+    "crates/redakta-app",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
-version = "0.1.1"
-edition = "2021"
+version = "0.2.0"
+edition = "2024"
 license = "MIT"
 authors = ["M. Dedi Irawan", "Rivaldo Harviansyah"]
-homepage = "https://nusaterra.site"
+homepage = "https://redakta.nusaterra.site"
 repository = "https://github.com/galohot/redakta"
 
 [profile.release]
