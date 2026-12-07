@@ -1,154 +1,121 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Redakta by NusaTerra — Air-Gapped Indonesian UU PDP PDF Redactor</title>
-  <meta name="description" content="Download Redakta: 100% offline Indonesian UU PDP (UU No. 27/2022) PDF & OCR redactor built in Rust with a bundled 265 MB INT8 ONNX model. Beats fine-tuned 7B & 14B LLMs on a plain laptop CPU." />
-  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Redakta — Offline Indonesian UU PDP Field Instrument (NusaTerra NT-004)</title>
+  <meta name="description" content="Download Redakta by NusaTerra: a 100% pure Rust GPUI offline desktop app wrapping our 265 MB INT8 ONNX model (nusaterra/redakta-pdp-278m) for irreversible Indonesian UU PDP (UU No. 27/2022) PDF redaction." />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="nav-wrap">
-    <div class="container nav">
-      <div class="brand">
-        <a href="#" class="brand-mark">R</a>
-        <span class="brand-text"><a href="#"><strong>Redakta</strong></a> <span class="brand-org">by <a href="https://nusaterra.site" style="text-decoration:underline;">NusaTerra</a></span></span>
+  <header class="masthead">
+    <div class="wrap">
+      <div class="masthead-meta">
+        <span>NusaTerra Field Instrument · NT-004 · Indonesia</span>
+        <span>Pure Rust GPUI · 265 MB Bundled INT8 ONNX · MIT License</span>
       </div>
-      <nav class="nav-links">
-        <a href="#proof">Before &amp; After</a>
-        <a href="#download">Download App</a>
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="#developers">Developers</a>
-        <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
-      </nav>
-      <div class="nav-cta">
-        <a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener" class="btn btn-ghost">Hugging Face</a>
-        <a href="#download" class="btn btn-primary">Download Free</a>
+      <div class="masthead-bar">
+        <a class="brand" href="https://nusaterra.site/">
+          <span class="brand-mark">Redakta</span>
+          <span class="brand-sub">by NusaTerra Research</span>
+        </a>
+        <nav class="nav" aria-label="Primary">
+          <a href="https://nusaterra.site/">NusaTerra Index</a>
+          <a href="#download" aria-current="page">Desktop App</a>
+          <a href="#proof">Specimen</a>
+          <a href="#benchmarks">Benchmarks</a>
+          <a href="#developers">Weights &amp; API</a>
+          <a href="https://nusaterra.site/redakta/">Dossier NT-004</a>
+        </nav>
       </div>
     </div>
   </header>
 
   <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="container hero-inner">
-        <div class="eyebrow">NUSATERRA OPEN RESEARCH · UU NO. 27 TAHUN 2022 (UU PDP)</div>
-        <h1>Redact citizen PII from Indonesian PDFs.<br /><span class="accent">100% offline. Zero GPU.</span></h1>
-        <p class="lead">
-          <strong>Redakta</strong> wraps our open-source <strong>265 MB INT8 ONNX</strong> specialist
-          (<code>nusaterra/redakta-pdp-278m</code>) in a native Rust desktop app. Drop any digital or
-          scanned government PDF and permanently burn out NIK, KK, NIP, NPWP, names, addresses, and
-          bank accounts without a single byte leaving your machine.
-        </p>
+    <!-- Lead & Release Ledger -->
+    <section class="section">
+      <div class="wrap">
+        <div class="lead-grid">
+          <div class="lead-copy">
+            <p class="kicker">NT-004 · Air-Gapped UU PDP (UU No. 27/2022) Desktop Redactor</p>
+            <h1>Irreversible PII redaction for Indonesian PDFs — entirely offline, on ordinary CPUs.</h1>
+            <p>
+              <strong>Redakta</strong> is NusaTerra’s native <strong>Rust + GPUI</strong> desktop instrument
+              wrapping our open-weight <code>nusaterra/redakta-pdp-278m</code> INT8 ONNX specialist. Drop any
+              digital or photocopied <em class="id-term">surat dinas</em>, <em class="id-term">lampiran SK</em>,
+              or hospital archive to permanently burn out 11 UU PDP personal-data classes without cloud APIs,
+              without a GPU, and without Python.
+            </p>
+            <div class="lead-actions">
+              <a id="primary-dl-btn" href="#download" class="btn btn-primary">Download Redakta (All-in-One Offline)</a>
+              <a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener" class="btn btn-accent">Hugging Face Weights</a>
+              <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener" class="btn">Paper PDF (6 pp.)</a>
+            </div>
+            <p id="os-note" class="lead-note">
+              All-in-one archive (~245–280 MB) bundles the 265 MB ONNX model, PDFium, and ind+eng OCR data. Unplug Wi-Fi before first launch.
+            </p>
+          </div>
 
-        <div class="hero-actions">
-          <a id="primary-dl-btn" href="#download" class="btn btn-primary btn-lg">
-            Download Redakta (All-in-One Offline)
-          </a>
-          <a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener" class="btn btn-secondary btn-lg">
-            Model on Hugging Face
-          </a>
-          <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener" class="btn btn-ghost btn-lg">
-            Read 6-Page Paper
-          </a>
-        </div>
-        <p id="os-note" class="hero-subnote">
-          265 MB AI model bundled inside — unplug Wi-Fi before first launch. MIT-licensed open weights.
-        </p>
-
-        <div class="metrics-strip">
-          <div class="metric">
-            <div class="metric-val">99.73%</div>
-            <div class="metric-lbl">Strict Span F1 (Unseen UU PDP)</div>
-          </div>
-          <div class="metric">
-            <div class="metric-val">0.00%</div>
-            <div class="metric-lbl">PII Leakage (Matched 150-Doc)</div>
-          </div>
-          <div class="metric">
-            <div class="metric-val">102 ms</div>
-            <div class="metric-lbl">Per Doc on Plain Laptop CPU</div>
-          </div>
-          <div class="metric">
-            <div class="metric-val">211x</div>
-            <div class="metric-lbl">Faster Than QLoRA Qwen-7B (T4 GPU)</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Before/After Proof -->
-    <section id="proof" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <div class="eyebrow">LIVE VERIFIED PROOF · 0/98 PII LEAKED · 32/32 PUBLIC ITEMS INTACT</div>
-            <h2>Drag to inspect digital &amp; photocopied scanned redaction</h2>
-          </div>
-          <div class="seg-control" role="tablist">
-            <button class="seg-btn active" data-mode="digital" type="button">Digital PDF</button>
-            <button class="seg-btn" data-mode="scanned" type="button">Photocopied Scan (OCR)</button>
-          </div>
+          <aside class="ledger" aria-label="Redakta Release Ledger">
+            <p class="ledger-title">Release Ledger · v0.2.1</p>
+            <dl>
+              <dt>Model</dt>
+              <dd><a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener">nusaterra/redakta-pdp-278m</a></dd>
+              <div class="ledger-row-sep"></div>
+              <dt>Architecture</dt>
+              <dd>XLM-R-base (<span class="num">277M</span>) · Dynamic INT8 ONNX (<span class="num">265 MB</span>)</dd>
+              <div class="ledger-row-sep"></div>
+              <dt>Desktop Stack</dt>
+              <dd>100% Pure Rust · GPUI Native · Statically linked ORT</dd>
+              <div class="ledger-row-sep"></div>
+              <dt>Minimum Spec</dt>
+              <dd><span class="num">2–4 GB</span> RAM · <span class="num">2–4</span> CPU cores · Zero GPU</dd>
+              <div class="ledger-row-sep"></div>
+              <dt>Authors</dt>
+              <dd>M. Dedi Irawan &amp; Rivaldo Harviansyah</dd>
+              <div class="ledger-row-sep"></div>
+              <dt>Source &amp; CI</dt>
+              <dd><a href="https://github.com/galohot/redakta" target="_blank" rel="noopener">github.com/galohot/redakta</a> (MIT)</dd>
+            </dl>
+          </aside>
         </div>
 
-        <div class="proof-layout">
-          <div class="compare-frame" id="compare-frame">
-            <img id="img-before" src="assets/digital-before.webp" alt="Original synthetic Indonesian administrative PDF before Redakta" draggable="false" />
-            <div class="compare-after" id="compare-after">
-              <img id="img-after" src="assets/digital-after.webp" alt="Irreversibly redacted PDF after Redakta" draggable="false" />
-            </div>
-            <div class="compare-divider" id="compare-divider">
-              <div class="compare-knob" aria-hidden="true">&lsaquo; &rsaquo;</div>
-            </div>
-            <span class="tag-pill tag-before">BEFORE (ORIGINAL)</span>
-            <span class="tag-pill tag-after">AFTER (REDAKTA)</span>
-            <input id="compare-range" type="range" min="0" max="100" value="54" aria-label="Slide to compare before and after redaction" />
+        <div class="stat-strip">
+          <div class="stat-cell">
+            <div class="stat-val accent">99.73%</div>
+            <div class="stat-lbl">Strict Span F1 on 150 matched unseen UU PDP docs</div>
           </div>
-
-          <div class="proof-sidebar">
-            <div class="proof-card">
-              <h3 id="proof-title">Surat Keterangan Verifikasi Bantuan (Digital)</h3>
-              <p id="proof-desc">
-                All 19 citizen PII spans (NIK, No. KK, NAMA, TTL, home address, phone, email, bank
-                account) are permanently stripped and burned out in <strong>~1.1 seconds</strong> on a plain CPU.
-              </p>
-              <ul class="check-list">
-                <li><strong>0 / 19</strong> citizen PII spans leaked</li>
-                <li><strong>9 / 9</strong> public items preserved untouched</li>
-                <li>Preserves <code>DIPA 023.01.2.419283/2026</code> &amp; <code>RSUD Dr. Soetomo</code></li>
-                <li>Preserves signing date <code>Nusantara Baru, 14 April 2026</code> (0% false positive vs. citizen TTL)</li>
-              </ul>
-            </div>
-
-            <div class="proof-card dark-card">
-              <h3>Why forensic pixel-burn matters</h3>
-              <p>
-                Drawing a black rectangle in a normal PDF editor leaves the underlying text selectable
-                and copy-pasteable. Redakta destroys every original text byte and strips PDF metadata
-                (author, title, creator), exporting an irreversible PDF plus a SHA-256 hashed audit log
-                with zero raw PII stored.
-              </p>
-            </div>
+          <div class="stat-cell">
+            <div class="stat-val accent">0.00%</div>
+            <div class="stat-lbl">PII Leakage (&lt;70% cov) on matched benchmark &amp; live PDFs</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-val">102.2 ms</div>
+            <div class="stat-lbl">Per document on a plain 4-core laptop CPU (587 docs/min)</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-val">211×</div>
+            <div class="stat-lbl">Faster on CPU than QLoRA Qwen2.5-7B on a Tesla T4 GPU</div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- Download Section -->
-    <section id="download" class="section section-alt">
-      <div class="container">
+    <section id="download" class="section">
+      <div class="wrap">
         <div class="section-head">
           <div>
-            <div class="eyebrow">ZERO PYTHON · ZERO CLOUD · ZERO SETUP</div>
+            <p class="kicker">ALL-IN-ONE AIR-GAPPED BUNDLES · ZERO SETUP</p>
             <h2>Download Redakta Desktop App (Pure Rust + GPUI)</h2>
             <p class="section-desc">
-              Built for everyday staff — ministries, regional offices, hospitals, legal teams, and
-              schools. Each installer (~280 MB) already includes the full 265 MB INT8 ONNX model and
-              Indonesian OCR language data so it works on completely air-gapped PCs.
+              Built for <em class="id-term">instansi</em>, hospitals, schools, legal teams, and everyday users.
+              Zero Electron, zero WebView, zero Python. Each portable bundle already contains
+              <code>model_int8.onnx</code>, <code>tokenizer.json</code>, PDFium, and Indonesian/English OCR data.
             </p>
           </div>
         </div>
@@ -157,55 +124,111 @@
           <div class="dl-card" data-os="windows">
             <div class="dl-top">
               <span class="os-badge">Windows 10 / 11 (x64)</span>
-              <span class="dl-size">~280 MB · Offline</span>
+              <span class="dl-size">~260 MB · ZIP</span>
             </div>
             <h3>Windows Portable Bundle</h3>
-            <p>Unzip and run <code>Redakta.exe</code>. Pure Rust GPUI app (no WebView/Electron) — works on any 4 GB+ office laptop with zero GPU.</p>
+            <p>Unzip and run <code>Redakta.exe</code> (GPUI) or <code>redakta-cli.exe</code>. Works on standard 4 GB+ office laptops with zero GPU.</p>
             <a href="https://github.com/galohot/redakta/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-full">Download for Windows (.zip)</a>
           </div>
 
           <div class="dl-card" data-os="macos">
             <div class="dl-top">
-              <span class="os-badge">macOS (Apple Silicon &amp; Intel)</span>
-              <span class="dl-size">~280 MB · Offline</span>
+              <span class="os-badge">macOS (Apple Silicon)</span>
+              <span class="dl-size">~250 MB · DMG</span>
             </div>
             <h3>macOS Disk Image</h3>
-            <p>Drag <code>Redakta.app</code> into Applications from the <code>.dmg</code>. Native GPUI Metal rendering + ARM64 NEON / x64 CPU inference.</p>
+            <p>Drag <code>Redakta.app</code> into Applications from the <code>.dmg</code>. Native GPUI Metal rendering with ARM64 NEON CPU inference.</p>
             <a href="https://github.com/galohot/redakta/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-full">Download for macOS (.dmg)</a>
           </div>
 
           <div class="dl-card" data-os="linux">
             <div class="dl-top">
               <span class="os-badge">Linux (x86_64)</span>
-              <span class="dl-size">~280 MB · Offline</span>
+              <span class="dl-size">245 MB · TAR.GZ</span>
             </div>
             <h3>Linux Portable Archive</h3>
-            <p>Extract and launch <code>./redakta</code> (GPUI) or <code>./redakta-cli</code>. Built for Ubuntu, Debian, Arch, and air-gapped Linux workstations.</p>
+            <p>Extract and launch <code>./redakta</code> (GPUI) or <code>./redakta-cli</code>. Verified with SHA-256 checksum for air-gapped workstations.</p>
             <a href="https://github.com/galohot/redakta/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-full">Download for Linux (.tar.gz)</a>
           </div>
         </div>
 
-        <div class="spec-bar">
-          <div class="spec-item"><strong>Minimum RAM:</strong> 2 GB bare minimum (4 GB recommended for scanned PDFs)</div>
-          <div class="spec-item"><strong>CPU:</strong> Any 2–4 core 64-bit CPU (x86_64 or ARM64)</div>
-          <div class="spec-item"><strong>GPU:</strong> None required</div>
-          <div class="spec-item"><strong>Internet:</strong> Never required after download</div>
+        <div class="spec-ledger">
+          <div><span>Memory (RAM)</span><strong>2 GB min / 4 GB rec.</strong></div>
+          <div><span>Processor</span><strong>Any 2–4 core 64-bit CPU</strong></div>
+          <div><span>Graphics (GPU)</span><strong>None required</strong></div>
+          <div><span>Network</span><strong>Never required offline</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Specimen Before / After Proof -->
+    <section id="proof" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <p class="kicker">LIVE SPECIMEN VERIFICATION · 0/98 PII LEAKED · 32/32 PUBLIC ITEMS INTACT</p>
+            <h2>Inspect digital &amp; photocopied scanned redaction</h2>
+          </div>
+          <div class="seg-control" role="tablist">
+            <button class="seg-btn active" data-mode="digital" type="button">Digital PDF</button>
+            <button class="seg-btn" data-mode="scanned" type="button">Photocopied Scan (OCR)</button>
+          </div>
+        </div>
+
+        <div class="specimen-layout">
+          <div class="compare-frame" id="compare-frame">
+            <img id="img-before" src="assets/digital-before.webp" alt="Original synthetic Indonesian administrative PDF before Redakta" draggable="false" />
+            <div class="compare-after" id="compare-after">
+              <img id="img-after" src="assets/digital-after.webp" alt="Irreversibly redacted PDF after Redakta" draggable="false" />
+            </div>
+            <div class="compare-divider" id="compare-divider">
+              <div class="compare-knob" aria-hidden="true">&lsaquo;&rsaquo;</div>
+            </div>
+            <span class="tag-pill tag-before">BEFORE</span>
+            <span class="tag-pill tag-after">AFTER · REDAKTA</span>
+            <input id="compare-range" type="range" min="0" max="100" value="54" aria-label="Slide to compare before and after redaction" />
+          </div>
+
+          <div class="specimen-side">
+            <div class="specimen-box">
+              <h3 id="proof-title">Surat Keterangan Verifikasi Bantuan (Digital PDF)</h3>
+              <p id="proof-desc">
+                All 19 citizen PII spans (NIK, No. KK, NAMA, TTL, residential address, phone, email, bank account)
+                are permanently burned out in <strong>862.6 ms</strong> by our Rust engine on a plain laptop CPU.
+              </p>
+              <ul class="check-list">
+                <li><strong>0 / 19</strong> citizen PII spans leaked (raw bytes &amp; re-OCR)</li>
+                <li><strong>9 / 9</strong> public items preserved intact</li>
+                <li>Keeps <code>DIPA 023.01.2.419283/2026</code> &amp; <code>RSUD Dr. Soetomo</code></li>
+                <li>Keeps signing date <code>Nusantara Baru, 14 April 2026</code> (<span class="num">0.00%</span> FPR vs. citizen TTL)</li>
+              </ul>
+            </div>
+
+            <div class="specimen-box note-box">
+              <h3>Forensic pixel-burn vs. superficial overlays</h3>
+              <p>
+                Drawing a black rectangle in an ordinary PDF viewer leaves underlying PII glyphs copy-pasteable
+                in the content stream. Redakta destroys every original text byte (<code>raw_text_len = 0</code>),
+                strips PDF metadata, burns labeled bars directly into the raster output, and exports a SHA-256
+                hashed UU PDP audit log containing zero raw citizen PII.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- Benchmarks -->
     <section id="benchmarks" class="section">
-      <div class="container">
+      <div class="wrap">
         <div class="section-head">
           <div>
-            <div class="eyebrow">14-MODEL DAVID VS. GOLIATH EVALUATION</div>
-            <h2>Beats QLoRA fine-tuned 7B and 53x-larger 14B LLMs</h2>
+            <p class="kicker">TABLE 1 · 14-MODEL ADVERSARIAL EVALUATION (NT-004)</p>
+            <h2>Small specialist beats QLoRA 7B and 53×-larger 14B LLMs</h2>
             <p class="section-desc">
-              Evaluated head-to-head on 150 matched unseen adversarial Indonesian administrative
-              documents (15 genres, 4 unseen templates, 25% OCR noise, and 5 public hard-negative
-              distractor classes), plus real non-synthetic Indonesian news (<code>IndoNLU NERGRIT</code>)
-              and Wikipedia (<code>WikiANN-id</code>).
+              Matched 150-document stratified unseen test set (15 Indonesian administrative genres, 4 unseen
+              templates, 25% OCR noise, 5 hard-negative public distractor families), plus cross-domain
+              generalization on real non-synthetic Indonesian news (<code>IndoNLU NERGRIT</code>) and Wikipedia (<code>WikiANN-id</code>).
             </p>
           </div>
         </div>
@@ -219,8 +242,8 @@
                 <th>Hardware</th>
                 <th class="num">Strict F1</th>
                 <th class="num">PII Leakage</th>
-                <th class="num">Distractor FPR</th>
-                <th class="num">Latency / Doc</th>
+                <th class="num">Dist. FPR</th>
+                <th class="num">Latency</th>
               </tr>
             </thead>
             <tbody>
@@ -261,7 +284,7 @@
                 <td class="num">12,716.5 ms</td>
               </tr>
               <tr>
-                <td><code>Qwen2.5-14B-Instruct</code> (2-shot, 53x larger)</td>
+                <td><code>Qwen2.5-14B-Instruct</code> (2-shot, 53× larger)</td>
                 <td class="num">14,770M</td>
                 <td>T4 GPU</td>
                 <td class="num">93.9%</td>
@@ -283,9 +306,9 @@
                 <td class="num"><strong>277M</strong></td>
                 <td><strong>Offline CPU</strong></td>
                 <td class="num"><strong>99.73%</strong></td>
-                <td class="num good"><strong>0.00%</strong></td>
-                <td class="num good"><strong>0.44%</strong></td>
-                <td class="num good"><strong>102.2 ms</strong></td>
+                <td class="num good">0.00%</td>
+                <td class="num good">0.44%</td>
+                <td class="num good">102.2 ms</td>
               </tr>
             </tbody>
           </table>
@@ -294,54 +317,55 @@
         <div class="charts-grid">
           <figure class="chart-card">
             <img src="assets/chart-showdown.webp" alt="14-model benchmark chart comparing Redakta against LLMs, regex, and OSS NER" loading="lazy" />
-            <figcaption>Full 14-model showdown: Strict F1, PII Leakage, Distractor FPR, and CPU vs. GPU Latency.</figcaption>
+            <figcaption>Fig. 1 — Full 14-model evaluation: Strict Span F1, PII Leakage, Public Distractor FPR, and CPU vs. GPU Latency.</figcaption>
           </figure>
           <figure class="chart-card">
             <img src="assets/chart-crossdomain.webp" alt="Cross-domain generalization on real Indonesian news NERGRIT and Wikipedia WikiANN-id" loading="lazy" />
-            <figcaption>Real non-synthetic Indonesian prose: joint training achieves 81.6% F1 on IndoNLU NERGRIT and 82.6% on WikiANN-id.</figcaption>
+            <figcaption>Fig. 2 — Closing the synthetic-to-real prose gap: 81.6% PER F1 on IndoNLU NERGRIT and 82.6% on WikiANN-id.</figcaption>
           </figure>
         </div>
       </div>
     </section>
 
-    <!-- Coverage: 11 Entities vs 5 Distractors -->
-    <section class="section section-alt">
-      <div class="container two-col">
+    <!-- Taxonomy -->
+    <section class="section">
+      <div class="wrap two-col">
         <div class="info-box">
-          <div class="eyebrow">WHAT REDAKTA REMOVES</div>
+          <p class="kicker">STATUTORY COVERAGE · UU NO. 27/2022</p>
           <h3>11 Indonesian UU PDP Entity Classes</h3>
           <div class="entity-grid">
             <span>NAMA</span><span>NIK</span><span>NO_KK</span><span>NIP</span>
             <span>NPWP</span><span>PASPOR</span><span>TTL</span><span>ALAMAT</span>
             <span>NO_HP</span><span>EMAIL</span><span>REKENING</span>
           </div>
-          <p class="muted">
-            Trained across 15 administrative document genres (SK penerima bantuan, surat keterangan,
-            berita acara, notulen, tabel lampiran, dan lainnya) with 25% realistic OCR corruption.
+          <p class="muted" style="margin:0;">
+            Evaluated across 15 administrative genres (<em class="id-term">surat verifikasi bantuan</em>,
+            <em class="id-term">lampiran SK</em>, <em class="id-term">notulen rapat</em>,
+            <em class="id-term">dokumen layanan</em>, bare-cell tables) with 25% realistic OCR corruption.
           </p>
         </div>
 
         <div class="info-box">
-          <div class="eyebrow">WHAT REDAKTA PRESERVES</div>
-          <h3>5 Public Hard-Negative Distractor Families</h3>
+          <p class="kicker">PUBLIC HARD-NEGATIVE PRESERVATION</p>
+          <h3>5 Distractor Families Left Untouched</h3>
           <ul class="check-list">
-            <li><strong>Letter signing dates</strong> (<code>Surabaya, 14 April 2026</code>) vs. citizen birthdates (<code>0.00%</code> FPR)</li>
-            <li><strong>16-digit DIPA &amp; 18-digit SP2D/APBD codes</strong> (<code>0.00%</code> FPR)</li>
-            <li><strong>Public hospitals, schools &amp; ministries</strong> (<code>RSUD Dr. Soetomo</code>, <code>Kemenkeu</code>)</li>
-            <li><strong>Hero street names</strong> in agency letterheads (<code>Jl. Jenderal Sudirman Kav. 52</code>)</li>
+            <li><strong>Letter signing dates</strong> (<code>Surabaya, 14 April 2026</code>) vs. citizen TTL (<span class="num">0.00%</span> FPR)</li>
+            <li><strong>16-digit DIPA &amp; 18-digit SP2D/APBD codes</strong> (<span class="num">0.00%</span> FPR)</li>
+            <li><strong>Public hospitals, ministries &amp; universities</strong> (<code>RSUD Dr. Soetomo</code>, <code>UGM</code>)</li>
+            <li><strong>Hero street names</strong> in letterheads (<code>Jl. Jenderal Sudirman No. 52</code>)</li>
             <li><strong>Statutes &amp; letter numbers</strong> (<code>UU No. 27 Tahun 2022</code>, <code>460/1084/DINSOS/2026</code>)</li>
           </ul>
         </div>
       </div>
     </section>
 
-    <!-- Developers & Paper -->
+    <!-- Developers & Artifacts -->
     <section id="developers" class="section">
-      <div class="container">
+      <div class="wrap">
         <div class="section-head">
           <div>
-            <div class="eyebrow">OPEN WEIGHTS · MIT LICENSE</div>
-            <h2>Use the model directly in Python, ONNX, or Rust</h2>
+            <p class="kicker">OPEN WEIGHTS &amp; REPRODUCIBLE ARTIFACTS</p>
+            <h2>Run directly via ONNX, Transformers, or Rust CLI</h2>
           </div>
           <div class="seg-control" id="code-tabs">
             <button class="seg-btn active" data-code="onnx" type="button">Zero-PyTorch ONNX</button>
@@ -352,22 +376,25 @@
         </div>
 
         <div class="code-shell">
-          <button id="copy-code-btn" class="copy-btn" type="button">Copy</button>
+          <div class="code-head">
+            <span id="code-label">Snippet · Zero-PyTorch INT8 ONNX</span>
+            <button id="copy-code-btn" class="copy-btn" type="button">Copy</button>
+          </div>
           <pre id="code-block"></pre>
         </div>
 
         <div class="links-row">
           <a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener" class="resource-link">
             <strong>Hugging Face Model Hub</strong>
-            <span>nusaterra/redakta-pdp-278m (530 MB safetensors + 265 MB INT8 ONNX)</span>
+            <span>nusaterra/redakta-pdp-278m · 530 MB safetensors + 265 MB INT8 ONNX</span>
           </a>
           <a href="https://github.com/galohot/redakta" target="_blank" rel="noopener" class="resource-link">
             <strong>GitHub Source &amp; Releases</strong>
-            <span>Rust core engine, Tauri desktop app, and multi-OS build pipelines</span>
+            <span>Pure Rust GPUI desktop app, redakta-core engine, and multi-OS release CI</span>
           </a>
-          <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener" class="resource-link">
-            <strong>Technical Preprint (PDF)</strong>
-            <span>6-page arXiv-style paper with full ablation tables and calibration curves</span>
+          <a href="https://nusaterra.site/redakta/" class="resource-link">
+            <strong>Technical Dossier (NT-004)</strong>
+            <span>Full NusaTerra research monograph, failure analysis, and calibration curves</span>
           </a>
         </div>
       </div>
@@ -375,15 +402,16 @@
   </main>
 
   <footer class="footer">
-    <div class="container footer-inner">
+    <div class="wrap footer-inner">
       <div>
-        <strong>NusaTerra</strong> · Redakta PDP 278M (MIT License)<br />
-        <span class="muted">Authors: M. Dedi Irawan &amp; Rivaldo Harviansyah. All UU PDP benchmark &amp; sample PDFs are 100% synthetic with zero real citizen PII.</span>
+        <strong>NusaTerra Research</strong> · Redakta NT-004 (MIT License)<br />
+        <span class="muted">M. Dedi Irawan &amp; Rivaldo Harviansyah. All UU PDP training splits and specimen PDFs are 100% synthetic with zero real citizen PII.</span>
       </div>
       <div class="footer-links">
+        <a href="https://nusaterra.site/">NusaTerra</a>
         <a href="https://huggingface.co/nusaterra/redakta-pdp-278m" target="_blank" rel="noopener">Hugging Face</a>
         <a href="https://github.com/galohot/redakta" target="_blank" rel="noopener">GitHub</a>
-        <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener">Paper</a>
+        <a href="paper/redakta-uupdp-2026.pdf" target="_blank" rel="noopener">Paper PDF</a>
       </div>
     </div>
   </footer>

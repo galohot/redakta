@@ -55,7 +55,19 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
 
-      - name: Build Redakta GPUI desktop app and CLI
+      - name: Build Redakta GPUI desktop app and CLI (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.4
+            CLANG_RES=$(clang -print-resource-dir)
+            export RUSTFLAGS="-L ${CLANG_RES}/lib/darwin -l clang_rt.osx"
+          fi
+          cargo build --release --target ${{ matrix.target }} -p redakta -p redakta-core
+
+      - name: Build Redakta GPUI desktop app and CLI (Windows)
+        if: runner.os == 'Windows'
         run: cargo build --release --target ${{ matrix.target }} -p redakta -p redakta-core
 
       - name: Download bundled Redakta INT8 ONNX model, PDFium, and OCR data

@@ -227,8 +227,8 @@ fn burn_rects_on_image(
     labeled_rects: &[(String, Vec<[i32; 4]>)],
 ) {
     let font = FontRef::try_from_slice(LABEL_FONT_BYTES).ok();
-    let fill = Rgb([22, 27, 38]);
-    let text_col = Rgb([245, 248, 252]);
+    let fill = Rgb([22, 21, 19]); // NusaTerra archival ink (#161513)
+    let text_col = Rgb([245, 242, 235]); // NusaTerra warm paper (#f5f2eb)
     let img_w = img.width() as i32;
     let img_h = img.height() as i32;
 

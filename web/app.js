@@ -113,11 +113,20 @@ cd redakta && cargo build --release -p redakta-core
 }`,
 };
 
+const CODE_LABELS = {
+  onnx: "Snippet · Zero-PyTorch INT8 ONNX",
+  hf: "Snippet · Hugging Face Transformers",
+  rust: "Snippet · Pure Rust CLI (redakta-cli)",
+  bib: "BibTeX · NusaTerra Research NT-004",
+};
+
 const codeBlock = document.getElementById("code-block");
+const codeLabel = document.getElementById("code-label");
 let activeSnippet = "onnx";
 function renderCode(key) {
   activeSnippet = key;
   codeBlock.textContent = SNIPPETS[key];
+  if (codeLabel) codeLabel.textContent = CODE_LABELS[key] || "Snippet";
 }
 renderCode("onnx");
 

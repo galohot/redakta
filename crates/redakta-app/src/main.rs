@@ -433,110 +433,146 @@ impl RedaktaApp {
     fn render_topbar(&self) -> impl IntoElement {
         let (status_bg, status_fg, status_text) = if self.engine_ready {
             (
-                rgb(0x065f46),
-                rgb(0xd1fae5),
-                "Engine Ready · 265 MB INT8 ONNX".to_string(),
+                rgb(0x1f5e3b),
+                rgb(0xf5f2eb),
+                "ENGINE READY · 265 MB INT8 ONNX".to_string(),
             )
         } else if let Some(ref err) = self.engine_error {
             (
-                rgb(0x7f1d1d),
-                rgb(0xfee2e2),
-                format!("Model Error: {}", err),
+                rgb(0xb42318),
+                rgb(0xf5f2eb),
+                format!("MODEL ERROR: {}", err),
             )
         } else {
             (
-                rgb(0x334155),
-                rgb(0xe2e8f0),
-                "Loading bundled INT8 ONNX...".to_string(),
+                rgb(0x3f3d38),
+                rgb(0xf5f2eb),
+                "LOADING BUNDLED INT8 ONNX...".to_string(),
             )
         };
 
         div()
             .w_full()
-            .px(px(22.0))
-            .py(px(14.0))
-            .bg(rgb(0x0f172a))
-            .text_color(rgb(0xf8fafc))
+            .bg(rgb(0xf5f2eb))
+            .border_b_2()
+            .border_color(rgb(0x161513))
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
+            // Archival monograph meta strip (mirrors nusaterra.site masthead-meta)
             .child(
                 div()
+                    .w_full()
+                    .px(px(22.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(rgb(0xd8d3c8))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .justify_between()
+                    .text_size(px(10.0))
+                    .text_color(rgb(0x6c6961))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("NUSATERRA FIELD INSTRUMENT · NT-004 · UU NO. 27 TAHUN 2022 (UU PDP)")
+                    .child("PURE RUST GPUI · ZERO CLOUD · AIR-GAPPED"),
+            )
+            // Main masthead bar
+            .child(
+                div()
+                    .w_full()
+                    .px(px(22.0))
+                    .py(px(13.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .rounded(px(9.0))
-                            .bg(rgb(0x0f766e))
-                            .text_color(rgb(0xffffff))
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(19.0))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .child("R"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                            .gap(px(12.0))
+                            // Framed NusaTerra RD seal matching favicon.svg
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .h(px(36.0))
+                                    .bg(rgb(0xfbf9f4))
+                                    .border_2()
+                                    .border_color(rgb(0x161513))
+                                    .rounded(px(2.0))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_between()
+                                    .py(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_color(rgb(0x161513))
+                                            .child("RD"),
+                                    )
+                                    .child(div().w(px(22.0)).h(px(3.0)).bg(rgb(0x0e5a52))),
+                            )
                             .child(
                                 div()
                                     .flex()
-                                    .items_baseline()
-                                    .gap(px(6.0))
+                                    .flex_col()
                                     .child(
                                         div()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_size(px(16.0))
-                                            .child("Redakta"),
+                                            .flex()
+                                            .items_baseline()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_size(px(19.0))
+                                                    .text_color(rgb(0x161513))
+                                                    .child("Redakta"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(0x6c6961))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("BY NUSATERRA RESEARCH"),
+                                            ),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(12.0))
-                                            .text_color(rgb(0x94a3b8))
-                                            .child("by NusaTerra"),
+                                            .text_color(rgb(0x3f3d38))
+                                            .child("Air-Gapped Indonesian UU PDP Document Redactor"),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(0x94a3b8))
-                                    .child("Indonesian UU PDP (UU No. 27/2022) Offline Redactor"),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .px(px(11.0))
-                            .py(px(5.0))
-                            .rounded(px(999.0))
-                            .bg(status_bg)
-                            .text_color(status_fg)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(status_text),
                     )
                     .child(
                         div()
-                            .px(px(11.0))
-                            .py(px(5.0))
-                            .rounded(px(999.0))
-                            .bg(rgb(0x1e293b))
-                            .border_1()
-                            .border_color(rgb(0x134e4a))
-                            .text_color(rgb(0x5eead4))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("100% Air-Gapped · GPUI Native"),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(2.0))
+                                    .bg(status_bg)
+                                    .text_color(status_fg)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(status_text),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(2.0))
+                                    .bg(rgb(0xece7dc))
+                                    .border_1()
+                                    .border_color(rgb(0x161513))
+                                    .text_color(rgb(0x161513))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("OFFLINE · NO GPU"),
+                            ),
                     ),
             )
     }
@@ -548,60 +584,60 @@ impl RedaktaApp {
         div()
             .w_full()
             .px(px(22.0))
-            .bg(rgb(0xffffff))
+            .bg(rgb(0xfbf9f4))
             .border_b_1()
-            .border_color(rgb(0xdde3ea))
+            .border_color(rgb(0xd8d3c8))
             .flex()
-            .gap(px(10.0))
+            .gap(px(14.0))
             .child(
                 div()
                     .id("tab-pdf")
                     .cursor_pointer()
-                    .px(px(14.0))
-                    .py(px(11.0))
-                    .text_size(px(13.0))
+                    .px(px(6.0))
+                    .py(px(10.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .border_b_2()
                     .border_color(if pdf_active {
-                        rgb(0x0f766e)
+                        rgb(0x0e5a52)
                     } else {
-                        rgb(0xffffff)
+                        rgb(0xfbf9f4)
                     })
                     .text_color(if pdf_active {
-                        rgb(0x0f766e)
+                        rgb(0x161513)
                     } else {
-                        rgb(0x475569)
+                        rgb(0x6c6961)
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_tab = ActiveTab::Pdf;
                         cx.notify();
                     }))
-                    .child("Redact PDF (Digital & Scanned)"),
+                    .child("REDACT PDF (DIGITAL & SCANNED)"),
             )
             .child(
                 div()
                     .id("tab-sandbox")
                     .cursor_pointer()
-                    .px(px(14.0))
-                    .py(px(11.0))
-                    .text_size(px(13.0))
+                    .px(px(6.0))
+                    .py(px(10.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .border_b_2()
                     .border_color(if sb_active {
-                        rgb(0x0f766e)
+                        rgb(0x0e5a52)
                     } else {
-                        rgb(0xffffff)
+                        rgb(0xfbf9f4)
                     })
                     .text_color(if sb_active {
-                        rgb(0x0f766e)
+                        rgb(0x161513)
                     } else {
-                        rgb(0x475569)
+                        rgb(0x6c6961)
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_tab = ActiveTab::Sandbox;
                         cx.notify();
                     }))
-                    .child("Quick Text Sandbox"),
+                    .child("SPECIMEN TEXT SANDBOX"),
             )
     }
 
@@ -620,27 +656,29 @@ impl RedaktaApp {
         ];
 
         div()
-            .w(px(286.0))
+            .w(px(292.0))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(12.0))
-            // Sensitivity card
+            // Sensitivity ledger card
             .child(
                 div()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(0xfbf9f4))
                     .border_1()
-                    .border_color(rgb(0xdde3ea))
-                    .rounded(px(10.0))
+                    .border_color(rgb(0xd8d3c8))
+                    .border_t_2()
+                    .border_color(rgb(0x161513))
+                    .rounded(px(2.0))
                     .p(px(14.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(10.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x475569))
+                            .text_color(rgb(0x0e5a52))
                             .child("COMPLIANCE SENSITIVITY"),
                     )
                     .child(div().flex().flex_wrap().gap(px(6.0)).children(
@@ -651,22 +689,22 @@ impl RedaktaApp {
                                 .cursor_pointer()
                                 .px(px(9.0))
                                 .py(px(5.0))
-                                .rounded(px(6.0))
+                                .rounded(px(2.0))
                                 .border_1()
                                 .border_color(if active {
-                                    rgb(0x14b8a6)
+                                    rgb(0x161513)
                                 } else {
-                                    rgb(0xdde3ea)
+                                    rgb(0xc8c2b6)
                                 })
                                 .bg(if active {
-                                    rgb(0xecfdf5)
+                                    rgb(0x161513)
                                 } else {
-                                    rgb(0xf8fafc)
+                                    rgb(0xf5f2eb)
                                 })
                                 .text_color(if active {
-                                    rgb(0x0f766e)
+                                    rgb(0xf5f2eb)
                                 } else {
-                                    rgb(0x475569)
+                                    rgb(0x3f3d38)
                                 })
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -680,26 +718,26 @@ impl RedaktaApp {
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(0x64748b))
-                            .child("0.50 = strict zero-leakage (recommended for UU PDP)."),
+                            .text_color(rgb(0x6c6961))
+                            .child("0.50 = strict zero-leakage (UU PDP recommended)."),
                     ),
             )
             // OCR card
             .child(
                 div()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(0xfbf9f4))
                     .border_1()
-                    .border_color(rgb(0xdde3ea))
-                    .rounded(px(10.0))
+                    .border_color(rgb(0xd8d3c8))
+                    .rounded(px(2.0))
                     .p(px(14.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(10.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x475569))
+                            .text_color(rgb(0x0e5a52))
                             .child("OCR MODE (SCANNED PDFS)"),
                     )
                     .child(div().flex().gap(px(6.0)).children(
@@ -710,22 +748,22 @@ impl RedaktaApp {
                                 .cursor_pointer()
                                 .px(px(9.0))
                                 .py(px(5.0))
-                                .rounded(px(6.0))
+                                .rounded(px(2.0))
                                 .border_1()
                                 .border_color(if active {
-                                    rgb(0x14b8a6)
+                                    rgb(0x161513)
                                 } else {
-                                    rgb(0xdde3ea)
+                                    rgb(0xc8c2b6)
                                 })
                                 .bg(if active {
-                                    rgb(0xecfdf5)
+                                    rgb(0x161513)
                                 } else {
-                                    rgb(0xf8fafc)
+                                    rgb(0xf5f2eb)
                                 })
                                 .text_color(if active {
-                                    rgb(0x0f766e)
+                                    rgb(0xf5f2eb)
                                 } else {
-                                    rgb(0x475569)
+                                    rgb(0x3f3d38)
                                 })
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -739,7 +777,7 @@ impl RedaktaApp {
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(0x64748b))
+                            .text_color(rgb(0x6c6961))
                             .child(if self.tesseract_ready {
                                 "Local Tesseract OCR ready (ind+eng)."
                             } else {
@@ -750,10 +788,10 @@ impl RedaktaApp {
             // 11 Entity classes card
             .child(
                 div()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(0xfbf9f4))
                     .border_1()
-                    .border_color(rgb(0xdde3ea))
-                    .rounded(px(10.0))
+                    .border_color(rgb(0xd8d3c8))
+                    .rounded(px(2.0))
                     .p(px(14.0))
                     .flex()
                     .flex_col()
@@ -765,9 +803,9 @@ impl RedaktaApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(10.5))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x475569))
+                                    .text_color(rgb(0x0e5a52))
                                     .child("UU PDP ENTITIES (11)"),
                             )
                             .child(
@@ -776,7 +814,7 @@ impl RedaktaApp {
                                     .cursor_pointer()
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x0f766e))
+                                    .text_color(rgb(0x0e5a52))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.enabled_labels.len() == ENTITY_LABELS.len() {
                                             this.enabled_labels.clear();
@@ -799,15 +837,15 @@ impl RedaktaApp {
                                 .cursor_pointer()
                                 .px(px(8.0))
                                 .py(px(4.0))
-                                .rounded(px(6.0))
+                                .rounded(px(2.0))
                                 .border_1()
                                 .border_color(if on {
-                                    rgb(0x14b8a6)
+                                    rgb(0x0e5a52)
                                 } else {
-                                    rgb(0xdde3ea)
+                                    rgb(0xd8d3c8)
                                 })
-                                .bg(if on { rgb(0xecfdf5) } else { rgb(0xf8fafc) })
-                                .text_color(if on { rgb(0x0f766e) } else { rgb(0x64748b) })
+                                .bg(if on { rgb(0x0e5a52) } else { rgb(0xf5f2eb) })
+                                .text_color(if on { rgb(0xf5f2eb) } else { rgb(0x6c6961) })
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -822,20 +860,31 @@ impl RedaktaApp {
                         }),
                     )),
             )
-            // Runtime card
+            // NusaTerra Instrument Ledger
             .child(
                 div()
-                    .bg(rgb(0x0f172a))
-                    .text_color(rgb(0xe2e8f0))
-                    .rounded(px(10.0))
+                    .bg(rgb(0xece7dc))
+                    .border_1()
+                    .border_color(rgb(0xc8c2b6))
+                    .border_l_2()
+                    .border_color(rgb(0x161513))
+                    .rounded(px(2.0))
                     .p(px(14.0))
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
+                    .gap(px(4.0))
                     .text_size(px(11.0))
+                    .text_color(rgb(0x3f3d38))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x161513))
+                            .child("INSTRUMENT LEDGER · NT-004"),
+                    )
                     .child("Model: nusaterra/redakta-pdp-278m")
-                    .child("Stack: Pure Rust + GPUI + ONNX INT8")
-                    .child("Network: Disabled (100% Offline)"),
+                    .child("Stack: Pure Rust + GPUI + INT8 ONNX")
+                    .child("Authors: M. Dedi Irawan & R. Harviansyah")
+                    .child("Network: Disabled (100% Air-Gapped)"),
             )
     }
 
@@ -846,14 +895,15 @@ impl RedaktaApp {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(ToString::to_string)
-            .unwrap_or_else(|| "Drop a PDF anywhere here or choose a file".to_string());
+            .unwrap_or_else(|| "Drop a PDF specimen here or choose a file".to_string());
 
         let selected_sub = self
             .selected_pdf
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| {
-                "Supports native digital PDFs and photocopied scans. Zero cloud uploads.".to_string()
+                "Supports native digital PDFs and photocopied scans. Files never leave this machine."
+                    .to_string()
             });
 
         let can_run = self.selected_pdf.is_some() && self.engine_ready && !self.pdf_busy;
@@ -864,19 +914,19 @@ impl RedaktaApp {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            // Dropzone card with native ExternalPaths drop support
+            // Specimen dropzone
             .child(
                 div()
                     .id("pdf-dropzone")
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(0xfbf9f4))
                     .border_2()
                     .border_dashed()
                     .border_color(if self.selected_pdf.is_some() {
-                        rgb(0x14b8a6)
+                        rgb(0x0e5a52)
                     } else {
-                        rgb(0x94a3b8)
+                        rgb(0xa8a296)
                     })
-                    .rounded(px(12.0))
+                    .rounded(px(2.0))
                     .p(px(28.0))
                     .flex()
                     .flex_col()
@@ -898,25 +948,25 @@ impl RedaktaApp {
                     .child(
                         div()
                             .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(7.0))
-                            .bg(rgb(0x0f172a))
-                            .text_color(rgb(0x5eead4))
-                            .text_size(px(12.0))
+                            .py(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0x161513))
+                            .text_color(rgb(0xf5f2eb))
+                            .text_size(px(11.0))
                             .font_weight(FontWeight::BOLD)
-                            .child("PDF"),
+                            .child("SPECIMEN PDF"),
                     )
                     .child(
                         div()
-                            .text_size(px(17.0))
+                            .text_size(px(18.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0f172a))
+                            .text_color(rgb(0x161513))
                             .child(selected_title),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(rgb(0x64748b))
+                            .text_color(rgb(0x6c6961))
                             .child(selected_sub),
                     )
                     .child(
@@ -950,9 +1000,9 @@ impl RedaktaApp {
                 div()
                     .bg(rgb(0xfef2f2))
                     .border_1()
-                    .border_color(rgb(0xfecaca))
-                    .text_color(rgb(0xb91c1c))
-                    .rounded(px(9.0))
+                    .border_color(rgb(0xb42318))
+                    .text_color(rgb(0xb42318))
+                    .rounded(px(2.0))
                     .p(px(12.0))
                     .text_size(px(13.0))
                     .child(format!("Error: {}", err)),
@@ -966,10 +1016,12 @@ impl RedaktaApp {
             panel = panel
                 .child(
                     div()
-                        .bg(rgb(0xffffff))
+                        .bg(rgb(0xfbf9f4))
                         .border_1()
-                        .border_color(rgb(0xdde3ea))
-                        .rounded(px(10.0))
+                        .border_color(rgb(0xd8d3c8))
+                        .border_t_2()
+                        .border_color(rgb(0x161513))
+                        .rounded(px(2.0))
                         .p(px(14.0))
                         .flex()
                         .items_center()
@@ -1012,14 +1064,14 @@ impl RedaktaApp {
                 )
                 .child(
                     div()
-                        .bg(rgb(0xf8fafc))
+                        .bg(rgb(0xece7dc))
                         .border_1()
-                        .border_color(rgb(0xdde3ea))
-                        .rounded(px(8.0))
+                        .border_color(rgb(0xc8c2b6))
+                        .rounded(px(2.0))
                         .px(px(12.0))
                         .py(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(rgb(0x334155))
+                        .text_color(rgb(0x161513))
                         .child(format!("Saved: {}", report.output_pdf)),
                 );
 
@@ -1027,7 +1079,7 @@ impl RedaktaApp {
                 panel = panel.child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(rgb(0x0f766e))
+                        .text_color(rgb(0x1f5e3b))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(notice.clone()),
                 );
@@ -1039,9 +1091,9 @@ impl RedaktaApp {
                         div()
                             .px(px(9.0))
                             .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(rgb(0x0f172a))
-                            .text_color(rgb(0xf8fafc))
+                            .rounded(px(2.0))
+                            .bg(rgb(0x161513))
+                            .text_color(rgb(0xf5f2eb))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::BOLD)
                             .child(format!("{}: {}", lbl, cnt))
@@ -1054,9 +1106,9 @@ impl RedaktaApp {
                     div()
                         .flex()
                         .gap(px(14.0))
-                        .child(preview_card("Before (Page 1 Original)", false, Arc::clone(before)))
+                        .child(preview_card("BEFORE · PAGE 1 ORIGINAL", false, Arc::clone(before)))
                         .child(preview_card(
-                            "After (Forensic Redacted)",
+                            "AFTER · FORENSIC REDACTED",
                             true,
                             Arc::clone(after),
                         )),
@@ -1073,10 +1125,12 @@ impl RedaktaApp {
         let mut panel = div()
             .flex_1()
             .min_w_0()
-            .bg(rgb(0xffffff))
+            .bg(rgb(0xfbf9f4))
             .border_1()
-            .border_color(rgb(0xdde3ea))
-            .rounded(px(10.0))
+            .border_color(rgb(0xd8d3c8))
+            .border_t_2()
+            .border_color(rgb(0x161513))
+            .rounded(px(2.0))
             .p(px(16.0))
             .flex()
             .flex_col()
@@ -1090,8 +1144,8 @@ impl RedaktaApp {
                         div()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0f172a))
-                            .child("Instant Offline Text Sandbox"),
+                            .text_color(rgb(0x161513))
+                            .child("SPECIMEN TEXT SANDBOX (OFFLINE CPU)"),
                     )
                     .child(
                         Button::new("run-sandbox")
@@ -1110,7 +1164,7 @@ impl RedaktaApp {
         if let Some(ref err) = self.text_error {
             panel = panel.child(
                 div()
-                    .text_color(rgb(0xb91c1c))
+                    .text_color(rgb(0xb42318))
                     .text_size(px(12.0))
                     .child(format!("Error: {}", err)),
             );
@@ -1122,7 +1176,7 @@ impl RedaktaApp {
                     div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x0f766e))
+                        .text_color(rgb(0x0e5a52))
                         .child(format!(
                             "Detected {} UU PDP entities in {:.1} ms on CPU (zero cloud).",
                             self.text_spans.len(),
@@ -1134,9 +1188,9 @@ impl RedaktaApp {
                         div()
                             .px(px(8.0))
                             .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(rgb(0x0f172a))
-                            .text_color(rgb(0xf8fafc))
+                            .rounded(px(2.0))
+                            .bg(rgb(0x161513))
+                            .text_color(rgb(0xf5f2eb))
                             .text_size(px(11.0))
                             .child(format!(
                                 "[{}] {} ({:.0}%)",
@@ -1148,21 +1202,21 @@ impl RedaktaApp {
                 ))
                 .child(
                     div()
-                        .bg(rgb(0xf8fafc))
+                        .bg(rgb(0xf5f2eb))
                         .border_1()
-                        .border_color(rgb(0xdde3ea))
-                        .rounded(px(8.0))
+                        .border_color(rgb(0xc8c2b6))
+                        .rounded(px(2.0))
                         .p(px(12.0))
                         .text_size(px(13.0))
-                        .text_color(rgb(0x0f172a))
+                        .text_color(rgb(0x161513))
                         .child(self.text_redacted.clone()),
                 );
         } else {
             panel = panel.child(
                 div()
                     .text_size(px(12.0))
-                    .text_color(rgb(0x64748b))
-                    .child("Click 'Detect & Redact Text' to test citizen PII vs. public distractors (RSUD Dr. Soetomo, DIPA, Surabaya signing date)."),
+                    .text_color(rgb(0x6c6961))
+                    .child("Click 'Detect & Redact Text' to verify citizen PII vs. public distractors (RSUD Dr. Soetomo, DIPA, Surabaya signing date)."),
             );
         }
 
@@ -1178,14 +1232,14 @@ fn stat_box(val: String, label: &'static str) -> impl IntoElement {
             div()
                 .text_size(px(21.0))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(rgb(0x0f766e))
+                .text_color(rgb(0x0e5a52))
                 .child(val),
         )
         .child(
             div()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0x64748b))
+                .text_color(rgb(0x6c6961))
                 .child(label),
         )
 }
@@ -1198,10 +1252,10 @@ fn preview_card(
     div()
         .flex_1()
         .min_w_0()
-        .bg(rgb(0xffffff))
+        .bg(rgb(0xfbf9f4))
         .border_1()
-        .border_color(rgb(0xdde3ea))
-        .rounded(px(10.0))
+        .border_color(rgb(0x161513))
+        .rounded(px(2.0))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1209,12 +1263,12 @@ fn preview_card(
             div()
                 .px(px(12.0))
                 .py(px(8.0))
-                .bg(if is_after { rgb(0xecfdf5) } else { rgb(0xf1f5f9) })
-                .text_color(if is_after { rgb(0x065f46) } else { rgb(0x334155) })
-                .text_size(px(12.0))
+                .bg(if is_after { rgb(0x0e5a52) } else { rgb(0xece7dc) })
+                .text_color(if is_after { rgb(0xf5f2eb) } else { rgb(0x161513) })
+                .text_size(px(11.0))
                 .font_weight(FontWeight::BOLD)
                 .border_b_1()
-                .border_color(rgb(0xdde3ea))
+                .border_color(rgb(0x161513))
                 .child(title),
         )
         .child(
@@ -1230,8 +1284,8 @@ impl Render for RedaktaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(rgb(0xf4f6f8))
-            .text_color(rgb(0x0f172a))
+            .bg(rgb(0xf5f2eb))
+            .text_color(rgb(0x161513))
             .flex()
             .flex_col()
             .child(self.render_topbar())

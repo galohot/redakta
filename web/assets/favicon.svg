@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" fill="#F5F2EB"/>
+  <rect x="4" y="4" width="56" height="56" fill="none" stroke="#161513" stroke-width="2.2"/>
+  <line x1="4" y1="47" x2="60" y2="47" stroke="#0E5A52" stroke-width="2.2"/>
+  <text x="32" y="36" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="25" font-weight="700" letter-spacing="-1" fill="#161513">RD</text>
+  <rect x="11" y="51.5" width="42" height="4" fill="#161513"/>
+</svg>
