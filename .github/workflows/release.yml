@@ -30,11 +30,6 @@ jobs:
             target: aarch64-apple-darwin
             pdfium_asset: pdfium-mac-arm64.tgz
             pdfium_lib: lib/libpdfium.dylib
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            pdfium_asset: pdfium-mac-x64.tgz
-            pdfium_lib: lib/libpdfium.dylib
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -103,11 +98,12 @@ jobs:
           mkdir -p release_out
           mv "${DIR}.tar.gz" "${DIR}.tar.gz.sha256" release_out/
 
-      - name: Package Windows all-in-one offline zip
+      - name: Package Windows all-in-one offline zip and Inno Setup installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $TAG = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.2.0" }
+          $TAG = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.2.2" }
+          $VER = $TAG.TrimStart("v")
           $DIR = "Redakta-$TAG-windows-x64-offline"
           New-Item -ItemType Directory -Force -Path "$DIR\resources" | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\redakta.exe" "$DIR\Redakta.exe"
@@ -119,6 +115,42 @@ jobs:
           "$hash  $DIR.zip" | Out-File -Encoding ascii "$DIR.zip.sha256"
           New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
           Move-Item "$DIR.zip", "$DIR.zip.sha256" "release_out\"
+
+          # Build 1-click Windows setup.exe via Inno Setup (preinstalled on windows-latest)
+          $iss = @"
+          [Setup]
+          AppName=Redakta by NusaTerra
+          AppVersion=$VER
+          AppPublisher=NusaTerra Research
+          AppPublisherURL=https://redakta.nusaterra.site
+          DefaultDirName={autopf}\NusaTerra\Redakta
+          DefaultGroupName=Redakta
+          OutputDir=release_out
+          OutputBaseFilename=Redakta-$TAG-windows-x64-setup
+          Compression=lzma2/fast
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          PrivilegesRequired=lowest
+
+          [Files]
+          Source: "$DIR\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\Redakta (Offline UU PDP Redactor)"; Filename: "{app}\Redakta.exe"
+          Name: "{autodesktop}\Redakta"; Filename: "{app}\Redakta.exe"; Tasks: desktopicon
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
+
+          [Run]
+          Filename: "{app}\Redakta.exe"; Description: "Launch Redakta"; Flags: nowait postinstall skipifsilent
+          "@
+          $iss | Out-File -Encoding ascii "redakta.iss"
+          iscc "redakta.iss"
+          $setup = "release_out\Redakta-$TAG-windows-x64-setup.exe"
+          $shash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$shash  Redakta-$TAG-windows-x64-setup.exe" | Out-File -Encoding ascii "$setup.sha256"
 
       - name: Package macOS .app bundle into DMG
         if: runner.os == 'macOS'

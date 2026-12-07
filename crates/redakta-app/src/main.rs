@@ -995,6 +995,23 @@ impl RedaktaApp {
                     ),
             );
 
+        if let Some(ref err) = self.engine_error {
+            panel = panel.child(
+                div()
+                    .bg(rgb(0xfef2f2))
+                    .border_1()
+                    .border_color(rgb(0xb42318))
+                    .text_color(rgb(0xb42318))
+                    .rounded(px(2.0))
+                    .p(px(12.0))
+                    .text_size(px(12.5))
+                    .child(format!(
+                        "{} — If you opened Redakta from inside a .zip archive, extract the whole folder first (Right-click -> Extract All) so the `resources/` folder stays next to Redakta.exe.",
+                        err
+                    )),
+            );
+        }
+
         if let Some(ref err) = self.pdf_error {
             panel = panel.child(
                 div()

@@ -130,14 +130,25 @@ On the full **750 unseen test documents** (15 genres including 4 unseen template
 
 ![14-Model David vs Goliath Showdown](charts/05_v2_full_showdown.png)
 
-### 2. Real Non-Synthetic Indonesian Prose (Closing the Synthetic-to-Real Gap)
+### 2. Real Non-Synthetic Indonesian Prose & External Third-Party Benchmark (Zero-Shot)
 
-| Model | Real Indonesian News (`IndoNLU NERGRIT` PER F1) | Real Wikipedia (`WikiANN-id` PER F1) | `WikiANN-id` Public ORG FPR | UU PDP 750-Doc F1 |
+| Model | Real Indonesian News (`NERGRIT` PER F1) | Real Wikipedia (`WikiANN-id` PER F1) | `WikiANN-id` Public ORG FPR | UU PDP 750-Doc F1 |
 |---|---:|---:|---:|---:|
 | `0xcynyx/ner-pii-indonesian-mini` (OSS) | 47.3% | 45.3% | 50.8% | 12.6% |
 | Stock Indo-NER (`cahya`, news/wiki trained) | 73.8% | 60.5% | 6.1% | 10.6% |
-| Synthetic-only v2 (zero-shot) | 28.8% | 40.6% | 4.7% | 99.4% |
-| **`Redakta PDP 278M INT8 ONNX` (v2.1 Joint)** | **81.6%** | **82.6%** | **6.4%** | **99.6%** |
+| `Redakta v2.1` INT8 ONNX | 81.6% | 82.6% | 6.4% | 99.56% |
+| **`Redakta v2.2` INT8 ONNX (Current)** | **83.4%** | **82.6%** | **4.7%** | **99.67%** |
+
+### 3. Strictly Held-Out External Benchmark: `AIbnuHibban/indopii-bench` (Zero-Shot, 480 Docs × 16 Genres)
+
+Evaluated strictly zero-shot (zero rows from `IndoPII-Bench` used in training) across all overlapping UU PDP classes (`>=70%` span coverage):
+
+| Version | Overall Any-PII Recall | Exact-Label Recall | `NAMA` | `EMAIL` | `NO_KK` | `REKENING` | `NPWP` | `ALAMAT` | `TTL` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Redakta v2.1` | 83.2% | 78.7% | 90.8% | 98.9% | 66.7% | 59.0% | 83.3% | 62.3% | 55.6% |
+| **`Redakta v2.2`** | **89.0%** | **85.0%** | **94.0%** | **100.0%** | **100.0%** | **94.9%** | **94.4%** | **72.5%** | **67.5%** |
+
+On `IndoPII-Bench` `real-test` (450 real Indonesian news/Wikipedia/review sentences), `Redakta v2.2` achieves **93.7% `NAMA` recall** zero-shot.
 
 ![Closing the Synthetic-to-Real Domain Gap](charts/08_real_indonesian_crossdomain.png)
 

@@ -21,19 +21,14 @@ print(f"Repo ready: {url}", flush=True)
 files_to_upload = [
     (REDAKTA_ROOT / "hf_card" / "README.md", "README.md"),
     (PDP_ROOT / "LICENSE", "LICENSE"),
-    (PDP_ROOT / "models" / "xlmr_v2_1_joint" / "config.json", "config.json"),
-    (PDP_ROOT / "models" / "xlmr_v2_1_joint" / "model.safetensors", "model.safetensors"),
-    (PDP_ROOT / "models" / "xlmr_v2_1_joint" / "tokenizer.json", "tokenizer.json"),
-    (PDP_ROOT / "models" / "xlmr_v2_1_joint" / "tokenizer_config.json", "tokenizer_config.json"),
-    (PDP_ROOT / "models" / "pdp-redact-v2-onnx" / "model_int8.onnx", "onnx/model_int8.onnx"),
-    (PDP_ROOT / "models" / "pdp-redact-v2-onnx" / "tokenizer.json", "onnx/tokenizer.json"),
-    (PDP_ROOT / "models" / "pdp-redact-v2-onnx" / "tokenizer_config.json", "onnx/tokenizer_config.json"),
-    (PDP_ROOT / "models" / "xlmr_v2_1_joint" / "config.json", "onnx/config.json"),
-    (PDP_ROOT / "charts" / "05_v2_full_showdown.png", "charts/05_v2_full_showdown.png"),
-    (PDP_ROOT / "charts" / "06_v2_calibration_and_onnx.png", "charts/06_v2_calibration_and_onnx.png"),
-    (PDP_ROOT / "charts" / "08_real_indonesian_crossdomain.png", "charts/08_real_indonesian_crossdomain.png"),
-    (PDP_ROOT / "charts" / "04_pdf_before_after.png", "charts/04_pdf_before_after.png"),
-    (PDP_ROOT / "charts" / "07_scanned_pdf_before_after.png", "charts/07_scanned_pdf_before_after.png"),
+    (PDP_ROOT / "models" / "xlmr_v2_2_realworld" / "config.json", "config.json"),
+    (PDP_ROOT / "models" / "xlmr_v2_2_realworld" / "model.safetensors", "model.safetensors"),
+    (PDP_ROOT / "models" / "xlmr_v2_2_realworld" / "tokenizer.json", "tokenizer.json"),
+    (PDP_ROOT / "models" / "xlmr_v2_2_realworld" / "tokenizer_config.json", "tokenizer_config.json"),
+    (PDP_ROOT / "models" / "pdp-redact-v2_2-onnx" / "model_int8.onnx", "onnx/model_int8.onnx"),
+    (PDP_ROOT / "models" / "pdp-redact-v2_2-onnx" / "tokenizer.json", "onnx/tokenizer.json"),
+    (PDP_ROOT / "models" / "pdp-redact-v2_2-onnx" / "tokenizer_config.json", "onnx/tokenizer_config.json"),
+    (PDP_ROOT / "models" / "xlmr_v2_2_realworld" / "config.json", "onnx/config.json"),
 ]
 
 ops = []
@@ -50,6 +45,6 @@ info = api.create_commit(
     repo_id=REPO_ID,
     repo_type="model",
     operations=ops,
-    commit_message="Release Redakta PDP 278M v2.1 (safetensors + INT8 ONNX + Model Card)",
+    commit_message="Release Redakta PDP 278M v2.2 (real-world forms/all-caps/banks/chat + IndoPII-Bench zero-shot eval)",
 )
 print(f"ALL DONE: https://huggingface.co/{REPO_ID} (commit: {info.oid})", flush=True)
