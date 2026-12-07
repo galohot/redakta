@@ -5,6 +5,7 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::Root;
 use gpui_kit::*;
 use redakta_core::engine::RedaktaEngine;
+use redakta_core::ocr::check_tesseract_available;
 use redakta_core::pdf::{bind_pdfium, redact_pdf};
 use redakta_core::{DetectedSpan, OcrMode, RedactOptions, RedactReport, ENTITY_LABELS};
 use std::collections::BTreeSet;
@@ -111,20 +112,13 @@ fn resolve_resource_paths() -> ResourcePaths {
     }
 }
 
-fn check_tesseract_available() -> bool {
-    std::process::Command::new("tesseract")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
 struct RedaktaApp {
     paths: ResourcePaths,
     engine: Arc<Mutex<Option<RedaktaEngine>>>,
     engine_ready: bool,
     engine_error: Option<String>,
     tesseract_ready: bool,
+    tesseract_bin: Option<String>,
 
     active_tab: ActiveTab,
     min_score: f32,
@@ -153,7 +147,8 @@ impl RedaktaApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let paths = resolve_resource_paths();
         let engine = Arc::new(Mutex::new(None));
-        let tesseract_ready = check_tesseract_available();
+        let (tesseract_ready, tesseract_path) = check_tesseract_available(None);
+        let tesseract_bin = tesseract_ready.then(|| tesseract_path.display().to_string());
 
         let textarea = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx);
@@ -195,6 +190,7 @@ impl RedaktaApp {
             engine_ready: false,
             engine_error: None,
             tesseract_ready,
+            tesseract_bin,
             active_tab: ActiveTab::Pdf,
             min_score: 0.50,
             ocr_mode: OcrMode::Auto,
@@ -259,7 +255,7 @@ impl RedaktaApp {
             dpi: 250,
             include_raw_in_audit: false,
             enabled_labels: self.enabled_labels.iter().cloned().collect(),
-            tesseract_bin: None,
+            tesseract_bin: self.tesseract_bin.clone(),
             tessdata_dir: self
                 .paths
                 .tessdata_dir

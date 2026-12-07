@@ -3,9 +3,106 @@
 use anyhow::{Context, Result};
 use image::{DynamicImage, ImageFormat};
 use std::collections::HashMap;
-use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Resolve the offline Tesseract binary path:
+/// 1. Explicit override (e.g. from `RedactOptions`)
+/// 2. `REDAKTA_TESSERACT_BIN` env var
+/// 3. Bundled beside the executable (`resources/tesseract/tesseract(.exe)`, macOS `../Resources/tesseract/tesseract`)
+/// 4. Common Windows system install paths (`C:\Program Files\Tesseract-OCR\tesseract.exe`, etc.)
+/// 5. Fallback to `"tesseract"` on `PATH`
+pub fn resolve_tesseract_bin(explicit: Option<&str>) -> PathBuf {
+    if let Some(b) = explicit {
+        if !b.trim().is_empty() {
+            return PathBuf::from(b);
+        }
+    }
+
+    if let Ok(env_bin) = std::env::var("REDAKTA_TESSERACT_BIN") {
+        let p = PathBuf::from(env_bin);
+        if p.exists() {
+            return p;
+        }
+    }
+
+    let exe_name = if cfg!(windows) {
+        "tesseract.exe"
+    } else {
+        "tesseract"
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("resources").join("tesseract").join(exe_name));
+            candidates.push(parent.join("tesseract").join(exe_name));
+            candidates.push(parent.join(exe_name));
+            if let Some(contents) = parent.parent() {
+                candidates.push(contents.join("Resources").join("tesseract").join(exe_name));
+            }
+        }
+    }
+
+    if cfg!(windows) {
+        candidates.push(PathBuf::from(r"C:\Program Files\Tesseract-OCR\tesseract.exe"));
+        candidates.push(PathBuf::from(
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        ));
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(local_app)
+                    .join("Programs")
+                    .join("Tesseract-OCR")
+                    .join("tesseract.exe"),
+            );
+        }
+    }
+
+    for c in candidates {
+        if c.exists() {
+            return c;
+        }
+    }
+
+    PathBuf::from(exe_name)
+}
+
+/// Check whether Tesseract (bundled or on `PATH`) is runnable.
+pub fn check_tesseract_available(explicit: Option<&str>) -> (bool, PathBuf) {
+    let bin = resolve_tesseract_bin(explicit);
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let ok = cmd
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    (ok, bin)
+}
 
 #[derive(Debug, Clone)]
 pub struct OcrWord {
@@ -26,32 +123,49 @@ pub fn run_tesseract_tsv(
     tesseract_bin: Option<&str>,
     tessdata_dir: Option<&Path>,
 ) -> Result<(String, Vec<OcrWord>)> {
-    let mut png_bytes = Vec::new();
-    img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-        .context("Failed to encode page image to PNG for OCR")?;
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "redakta_ocr_{}_{}.png",
+        std::process::id(),
+        seq
+    ));
+    img.save_with_format(&tmp_path, ImageFormat::Png)
+        .context("Failed to write temporary page PNG for OCR")?;
+    let _cleanup = TempFileGuard(tmp_path.clone());
 
-    let bin = tesseract_bin.unwrap_or("tesseract");
-    let mut cmd = Command::new(bin);
-    cmd.args(["stdin", "stdout", "-l", lang, "--psm", &psm.to_string(), "tsv"]);
+    let bin = resolve_tesseract_bin(tesseract_bin);
+    let mut cmd = Command::new(&bin);
+    cmd.arg(&tmp_path)
+        .arg("stdout")
+        .args(["-l", lang, "--psm", &psm.to_string(), "tsv"]);
     if let Some(dir) = tessdata_dir {
         cmd.arg("--tessdata-dir").arg(dir);
+        cmd.env("TESSDATA_PREFIX", dir);
     }
-    cmd.stdin(Stdio::piped())
+    if let Some(bin_dir) = bin.parent() {
+        if bin_dir.is_dir() {
+            // Ensure bundled DLLs/shared libs beside tesseract are found cleanly.
+            if let Ok(cur_path) = std::env::var("PATH") {
+                let sep = if cfg!(windows) { ";" } else { ":" };
+                cmd.env("PATH", format!("{}{}{}", bin_dir.display(), sep, cur_path));
+            }
+        }
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
-    let mut child = cmd.spawn().with_context(|| {
+    let output = cmd.output().with_context(|| {
         format!(
-            "Failed to launch Tesseract OCR (`{}`). Install Tesseract + `ind` language pack for scanned PDFs.",
-            bin
+            "Failed to launch Tesseract OCR (`{}`). Reinstall the full Redakta installer or install Tesseract + `ind` language pack for scanned PDFs.",
+            bin.display()
         )
     })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&png_bytes)?;
-    }
-
-    let output = child.wait_with_output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("Tesseract OCR failed ({}): {}", output.status, stderr.trim());

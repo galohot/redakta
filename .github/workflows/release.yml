@@ -82,6 +82,54 @@ jobs:
           curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ind.traineddata" -o bundle_res/tessdata/ind.traineddata
           curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -o bundle_res/tessdata/eng.traineddata
 
+      - name: Bundle self-contained Tesseract OCR (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y
+          $tessDir = "C:\Program Files\Tesseract-OCR"
+          if (-not (Test-Path "$tessDir\tesseract.exe")) {
+            $cmd = Get-Command tesseract.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $tessDir = Split-Path $cmd.Source -Parent }
+          }
+          if (-not (Test-Path "$tessDir\tesseract.exe")) {
+            throw "tesseract.exe not found after choco install"
+          }
+          New-Item -ItemType Directory -Force -Path "bundle_res\tesseract" | Out-Null
+          Copy-Item "$tessDir\tesseract.exe" "bundle_res\tesseract\"
+          Copy-Item "$tessDir\*.dll" "bundle_res\tesseract\"
+
+          # Verify bundled tesseract runs completely self-contained (System32-only PATH)
+          $oldPath = $env:PATH
+          $env:PATH = "C:\Windows\System32"
+          try {
+            & ".\bundle_res\tesseract\tesseract.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "Bundled tesseract --version failed" }
+            $langs = (& ".\bundle_res\tesseract\tesseract.exe" --list-langs --tessdata-dir ".\bundle_res\tessdata") -join "`n"
+            Write-Host $langs
+            if ($LASTEXITCODE -ne 0 -or $langs -notmatch "\bind\b" -or $langs -notmatch "\beng\b") {
+              throw "Bundled tesseract missing ind/eng tessdata"
+            }
+          } finally {
+            $env:PATH = $oldPath
+          }
+
+      - name: Bundle self-contained Tesseract OCR (macOS ARM64)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install tesseract dylibbundler
+          mkdir -p bundle_res/tesseract
+          cp "$(brew --prefix)/bin/tesseract" bundle_res/tesseract/tesseract
+          chmod u+w bundle_res/tesseract/tesseract
+          dylibbundler -od -b -x bundle_res/tesseract/tesseract -d bundle_res/tesseract/libs -p @executable_path/libs
+          codesign --force --sign - bundle_res/tesseract/libs/*.dylib bundle_res/tesseract/tesseract
+          ./bundle_res/tesseract/tesseract --version
+          LANGS=$(./bundle_res/tesseract/tesseract --list-langs --tessdata-dir bundle_res/tessdata)
+          echo "$LANGS"
+          echo "$LANGS" | grep -qx "ind"
+          echo "$LANGS" | grep -qx "eng"
+
       - name: Package Linux all-in-one offline tarball
         if: runner.os == 'Linux'
         shell: bash
@@ -198,7 +246,7 @@ jobs:
             - **Redakta PDP 278M INT8 ONNX** (`nusaterra/redakta-pdp-278m`, 265 MB)
             - Native **GPUI** GPU-accelerated Rust desktop app (`Redakta`) + standalone CLI (`redakta-cli`)
             - Statically linked ONNX Runtime + Hugging Face `tokenizers`
-            - Prebuilt PDFium + Indonesian/English OCR data (`ind` + `eng`)
+            - Prebuilt PDFium + bundled **Tesseract OCR** (`ind` + `eng`) for scanned & photocopied PDFs out of the box
 
             Unplug Wi-Fi before first launch — it works 100% offline immediately.
           files: release_out/*
