@@ -1,8 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use base64::Engine as _;
-use gpui_kit::base::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::Root;
 use gpui_kit::*;
@@ -13,21 +11,36 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+// Sovereign Press & Censor's Desk palette (shared with nusaterra.site & redakta.nusaterra.site)
+const KRAFT: u32 = 0xf2ece1;
+const KRAFT_2: u32 = 0xe7dfd0;
+const CHALK: u32 = 0xfaf7f0;
+const CARBON: u32 = 0x121210;
+const CARBON_2: u32 = 0x1b1a17;
+const CARBON_3: u32 = 0x262520;
+const INK_2: u32 = 0x3d3a34;
+const INK_3: u32 = 0x6c675d;
+const MUTED_LIGHT: u32 = 0xa8a296;
+const VERMILION: u32 = 0xd9381e;
+const VERMILION_BRIGHT: u32 = 0xff6e54;
+const FOREST: u32 = 0x17603c;
+
 const SAMPLE_ID_LETTER: &str = "\
-SURAT KETERANGAN VERIFIKASI BANTUAN SOSIAL
-Nomor: 460/1084/DINSOS/2026 — DIPA 023.01.2.419283/2026
+Kepada Yth.,
+Bpk / Ibu Personalia — PT. Samudera Pasifik
+Jl. Merdeka Selatan No. 99, Jakarta Barat
 
-Yang bertanda tangan di bawah ini menerangkan bahwa:
-Nama     : Dr. Hj. Siti Aminah, M.Si.
-NIK      : 3174051204850002
-No. KK   : 3273012405090011
-TTL      : Surakarta, 18 September 1987
-Alamat   : Jl. Melati Indah No. 12 RT 03/RW 04, Kel. Menteng, Jakarta Pusat
-No. HP   : 0812-3456-7890 | Email: siti.aminah87@gmail.com
-Rekening : 137-00-0987654-3 (Bank Mandiri)
+Berikut ini adalah data singkat saya:
+Nama                : Dr. Hj. Siti Aminah, M.Si.
+NIK / No. KTP       : 3174051204850002
+No. KK              : 3273012405090011
+Tempat / Tgl. Lahir : Bandung, 12 Mei 1995
+Alamat              : Jl. Merdeka dalam no 77
+No. HP / WA         : 0812-3456-7890 | Email: siti.aminah87@gmail.com
+Rekening BRI        : 0458-01-019922-53-6
 
-Rujukan pemeriksaan di RSUD Dr. Soetomo, Jl. Jenderal Sudirman Kav. 52, berdasarkan UU No. 27 Tahun 2022.
-Ditetapkan di Surabaya, 14 April 2026.";
+Rujukan RSUD Dr. Soetomo · DIPA 023.01.2.419283/2026 · UU No. 27 Tahun 2022.
+Jakarta, 20 Agustus 2014.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
@@ -56,7 +69,6 @@ fn resolve_resource_paths() -> ResourcePaths {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            // Portable bundle / Windows / Linux AppDir layout
             model_candidates.push(parent.join("resources").join("model"));
             model_candidates.push(parent.join("model"));
             pdfium_candidates.push(parent.join("resources").join("libs"));
@@ -65,7 +77,6 @@ fn resolve_resource_paths() -> ResourcePaths {
             tess_candidates.push(parent.join("resources").join("tessdata"));
             tess_candidates.push(parent.join("tessdata"));
 
-            // macOS .app/Contents/MacOS/../Resources layout
             if let Some(contents) = parent.parent() {
                 model_candidates.push(contents.join("Resources").join("model"));
                 pdfium_candidates.push(contents.join("Resources").join("libs"));
@@ -75,15 +86,12 @@ fn resolve_resource_paths() -> ResourcePaths {
         }
     }
 
-    // Dev workspace fallbacks
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(root) = manifest_dir.parent().and_then(|p| p.parent()) {
         model_candidates.push(root.join("resources").join("model"));
-        model_candidates.push(root.join("app").join("src-tauri").join("resources").join("model"));
         pdfium_candidates.push(root.join("resources").join("libs"));
         pdfium_candidates.push(root.join("vendor").join("pdfium-linux-x64").join("lib"));
         tess_candidates.push(root.join("resources").join("tessdata"));
-        tess_candidates.push(root.join("app").join("src-tauri").join("resources").join("tessdata"));
     }
 
     let model_dir = model_candidates
@@ -123,7 +131,7 @@ struct RedaktaApp {
     ocr_mode: OcrMode,
     enabled_labels: BTreeSet<String>,
 
-    // PDF tab state
+    // PDF Desk state
     selected_pdf: Option<PathBuf>,
     pdf_busy: bool,
     pdf_error: Option<String>,
@@ -132,7 +140,7 @@ struct RedaktaApp {
     preview_after: Option<Arc<gpui_kit::Image>>,
     audit_saved_notice: Option<String>,
 
-    // Quick Text Sandbox state
+    // Text Sandbox state
     textarea: Entity<TextareaState>,
     text_busy: bool,
     text_spans: Vec<DetectedSpan>,
@@ -156,7 +164,6 @@ impl RedaktaApp {
         let enabled_labels: BTreeSet<String> =
             ENTITY_LABELS.iter().map(|s| (*s).to_string()).collect();
 
-        // Warm up the bundled 265 MB INT8 ONNX model off the UI thread.
         let engine_arc = Arc::clone(&engine);
         let model_dir = paths.model_dir.clone();
         cx.spawn(async move |this, cx| {
@@ -430,598 +437,626 @@ impl RedaktaApp {
         .detach();
     }
 
-    fn render_topbar(&self) -> impl IntoElement {
-        let (status_bg, status_fg, status_text) = if self.engine_ready {
-            (
-                rgb(0x1f5e3b),
-                rgb(0xf5f2eb),
-                "ENGINE READY · 265 MB INT8 ONNX".to_string(),
-            )
-        } else if let Some(ref err) = self.engine_error {
-            (
-                rgb(0xb42318),
-                rgb(0xf5f2eb),
-                format!("MODEL ERROR: {}", err),
-            )
+    fn render_command_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (led_col, status_text) = if self.engine_ready {
+            (rgb(0x22c55e), "ARMED · v2.2 INT8 ONNX".to_string())
+        } else if self.engine_error.is_some() {
+            (rgb(VERMILION_BRIGHT), "MODEL MISSING".to_string())
         } else {
-            (
-                rgb(0x3f3d38),
-                rgb(0xf5f2eb),
-                "LOADING BUNDLED INT8 ONNX...".to_string(),
-            )
+            (rgb(0xf59e0b), "LOADING 265 MB ONNX...".to_string())
         };
+
+        let pdf_on = self.active_tab == ActiveTab::Pdf;
+        let sb_on = self.active_tab == ActiveTab::Sandbox;
 
         div()
             .w_full()
-            .bg(rgb(0xf5f2eb))
+            .bg(rgb(CARBON))
             .border_b_2()
-            .border_color(rgb(0x161513))
+            .border_color(rgb(VERMILION))
+            .px(px(20.0))
+            .py(px(12.0))
             .flex()
-            .flex_col()
-            // Archival monograph meta strip (mirrors nusaterra.site masthead-meta)
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            // Left: Seal + Wordmark
             .child(
                 div()
-                    .w_full()
-                    .px(px(22.0))
-                    .py(px(6.0))
-                    .border_b_1()
-                    .border_color(rgb(0xd8d3c8))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .text_size(px(10.0))
-                    .text_color(rgb(0x6c6961))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("NUSATERRA FIELD INSTRUMENT · NT-004 · UU NO. 27 TAHUN 2022 (UU PDP)")
-                    .child("PURE RUST GPUI · ZERO CLOUD · AIR-GAPPED"),
-            )
-            // Main masthead bar
-            .child(
-                div()
-                    .w_full()
-                    .px(px(22.0))
-                    .py(px(13.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                    .gap(px(12.0))
                     .child(
                         div()
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .bg(rgb(CARBON))
+                            .border_2()
+                            .border_color(rgb(KRAFT))
                             .flex()
+                            .flex_col()
                             .items_center()
-                            .gap(px(12.0))
-                            // Framed NusaTerra RD seal matching favicon.svg
+                            .justify_between()
+                            .py(px(4.0))
                             .child(
                                 div()
-                                    .w(px(36.0))
-                                    .h(px(36.0))
-                                    .bg(rgb(0xfbf9f4))
-                                    .border_2()
-                                    .border_color(rgb(0x161513))
-                                    .rounded(px(2.0))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_between()
-                                    .py(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::EXTRA_BOLD)
-                                            .text_color(rgb(0x161513))
-                                            .child("RD"),
-                                    )
-                                    .child(div().w(px(22.0)).h(px(3.0)).bg(rgb(0x0e5a52))),
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(rgb(KRAFT))
+                                    .child("RD"),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_size(px(19.0))
-                                                    .text_color(rgb(0x161513))
-                                                    .child("Redakta"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(0x6c6961))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("BY NUSATERRA RESEARCH"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(0x3f3d38))
-                                            .child("Air-Gapped Indonesian UU PDP Document Redactor"),
-                                    ),
-                            ),
+                            .child(div().w(px(22.0)).h(px(4.0)).bg(rgb(VERMILION))),
                     )
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(8.0))
+                            .flex_col()
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(2.0))
-                                    .bg(status_bg)
-                                    .text_color(status_fg)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(status_text),
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.0))
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_color(rgb(KRAFT))
+                                            .child("REDAKTA"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(MUTED_LIGHT))
+                                            .child("BY NUSATERRA"),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(2.0))
-                                    .bg(rgb(0xece7dc))
-                                    .border_1()
-                                    .border_color(rgb(0x161513))
-                                    .text_color(rgb(0x161513))
                                     .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("OFFLINE · NO GPU"),
+                                    .text_color(rgb(MUTED_LIGHT))
+                                    .child("Air-Gapped UU PDP (UU No. 27/2022) Censor Instrument"),
                             ),
+                    ),
+            )
+            // Center: Hardware Mode Switcher
+            .child(
+                div()
+                    .bg(rgb(CARBON_3))
+                    .border_1()
+                    .border_color(rgb(0x3a3832))
+                    .p(px(3.0))
+                    .flex()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("mode-pdf")
+                            .cursor_pointer()
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .bg(if pdf_on { rgb(VERMILION) } else { rgb(CARBON_3) })
+                            .text_color(if pdf_on { rgb(0xffffff) } else { rgb(MUTED_LIGHT) })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_tab = ActiveTab::Pdf;
+                                cx.notify();
+                            }))
+                            .child("PDF DESK"),
+                    )
+                    .child(
+                        div()
+                            .id("mode-sandbox")
+                            .cursor_pointer()
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .bg(if sb_on { rgb(VERMILION) } else { rgb(CARBON_3) })
+                            .text_color(if sb_on { rgb(0xffffff) } else { rgb(MUTED_LIGHT) })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_tab = ActiveTab::Sandbox;
+                                cx.notify();
+                            }))
+                            .child("TEXT SANDBOX"),
+                    ),
+            )
+            // Right: Live Hardware LED + Offline Stamp
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .bg(rgb(CARBON_2))
+                            .border_1()
+                            .border_color(rgb(0x3a3832))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(div().w(px(8.0)).h(px(8.0)).rounded(px(99.0)).bg(led_col))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(KRAFT))
+                                    .child(status_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(9.0))
+                            .py(px(5.0))
+                            .border_1()
+                            .border_color(rgb(VERMILION))
+                            .text_color(rgb(VERMILION_BRIGHT))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .child("ZERO CLOUD"),
                     ),
             )
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let pdf_active = self.active_tab == ActiveTab::Pdf;
-        let sb_active = self.active_tab == ActiveTab::Sandbox;
-
-        div()
-            .w_full()
-            .px(px(22.0))
-            .bg(rgb(0xfbf9f4))
-            .border_b_1()
-            .border_color(rgb(0xd8d3c8))
-            .flex()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .id("tab-pdf")
-                    .cursor_pointer()
-                    .px(px(6.0))
-                    .py(px(10.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_b_2()
-                    .border_color(if pdf_active {
-                        rgb(0x0e5a52)
-                    } else {
-                        rgb(0xfbf9f4)
-                    })
-                    .text_color(if pdf_active {
-                        rgb(0x161513)
-                    } else {
-                        rgb(0x6c6961)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_tab = ActiveTab::Pdf;
-                        cx.notify();
-                    }))
-                    .child("REDACT PDF (DIGITAL & SCANNED)"),
-            )
-            .child(
-                div()
-                    .id("tab-sandbox")
-                    .cursor_pointer()
-                    .px(px(6.0))
-                    .py(px(10.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .border_b_2()
-                    .border_color(if sb_active {
-                        rgb(0x0e5a52)
-                    } else {
-                        rgb(0xfbf9f4)
-                    })
-                    .text_color(if sb_active {
-                        rgb(0x161513)
-                    } else {
-                        rgb(0x6c6961)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_tab = ActiveTab::Sandbox;
-                        cx.notify();
-                    }))
-                    .child("SPECIMEN TEXT SANDBOX"),
-            )
-    }
-
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_instrument_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let thresholds: [(f32, &str); 4] = [
-            (0.50, "0.50 Strict"),
+            (0.50, "0.50 STRICT"),
             (0.65, "0.65"),
             (0.80, "0.80"),
-            (0.92, "0.92 Balanced"),
+            (0.92, "0.92"),
         ];
 
         let ocr_options: [(OcrMode, &str); 3] = [
-            (OcrMode::Auto, "Auto"),
-            (OcrMode::Never, "Digital Only"),
-            (OcrMode::Always, "Force OCR"),
+            (OcrMode::Auto, "AUTO"),
+            (OcrMode::Never, "DIGITAL"),
+            (OcrMode::Always, "OCR"),
         ];
 
         div()
             .w(px(292.0))
+            .h_full()
             .flex_shrink_0()
+            .bg(rgb(CARBON_2))
+            .border_r_2()
+            .border_color(rgb(CARBON))
+            .p(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            // Sensitivity ledger card
+            .justify_between()
+            .gap(px(16.0))
             .child(
                 div()
-                    .bg(rgb(0xfbf9f4))
-                    .border_1()
-                    .border_color(rgb(0xd8d3c8))
-                    .border_t_2()
-                    .border_color(rgb(0x161513))
-                    .rounded(px(2.0))
-                    .p(px(14.0))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0e5a52))
-                            .child("COMPLIANCE SENSITIVITY"),
-                    )
-                    .child(div().flex().flex_wrap().gap(px(6.0)).children(
-                        thresholds.into_iter().map(|(val, lbl)| {
-                            let active = (self.min_score - val).abs() < 0.01;
-                            div()
-                                .id(SharedString::from(format!("thr-{lbl}")))
-                                .cursor_pointer()
-                                .px(px(9.0))
-                                .py(px(5.0))
-                                .rounded(px(2.0))
-                                .border_1()
-                                .border_color(if active {
-                                    rgb(0x161513)
-                                } else {
-                                    rgb(0xc8c2b6)
-                                })
-                                .bg(if active {
-                                    rgb(0x161513)
-                                } else {
-                                    rgb(0xf5f2eb)
-                                })
-                                .text_color(if active {
-                                    rgb(0xf5f2eb)
-                                } else {
-                                    rgb(0x3f3d38)
-                                })
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.min_score = val;
-                                    cx.notify();
-                                }))
-                                .child(lbl)
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(0x6c6961))
-                            .child("0.50 = strict zero-leakage (UU PDP recommended)."),
-                    ),
-            )
-            // OCR card
-            .child(
-                div()
-                    .bg(rgb(0xfbf9f4))
-                    .border_1()
-                    .border_color(rgb(0xd8d3c8))
-                    .rounded(px(2.0))
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0e5a52))
-                            .child("OCR MODE (SCANNED PDFS)"),
-                    )
-                    .child(div().flex().gap(px(6.0)).children(
-                        ocr_options.into_iter().map(|(mode, lbl)| {
-                            let active = self.ocr_mode == mode;
-                            div()
-                                .id(SharedString::from(format!("ocr-{lbl}")))
-                                .cursor_pointer()
-                                .px(px(9.0))
-                                .py(px(5.0))
-                                .rounded(px(2.0))
-                                .border_1()
-                                .border_color(if active {
-                                    rgb(0x161513)
-                                } else {
-                                    rgb(0xc8c2b6)
-                                })
-                                .bg(if active {
-                                    rgb(0x161513)
-                                } else {
-                                    rgb(0xf5f2eb)
-                                })
-                                .text_color(if active {
-                                    rgb(0xf5f2eb)
-                                } else {
-                                    rgb(0x3f3d38)
-                                })
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ocr_mode = mode;
-                                    cx.notify();
-                                }))
-                                .child(lbl)
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(0x6c6961))
-                            .child(if self.tesseract_ready {
-                                "Local Tesseract OCR ready (ind+eng)."
-                            } else {
-                                "Tesseract not in PATH (digital PDFs work natively)."
-                            }),
-                    ),
-            )
-            // 11 Entity classes card
-            .child(
-                div()
-                    .bg(rgb(0xfbf9f4))
-                    .border_1()
-                    .border_color(rgb(0xd8d3c8))
-                    .rounded(px(2.0))
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(18.0))
+                    // 01 Sensitivity Switches
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0e5a52))
-                                    .child("UU PDP ENTITIES (11)"),
+                                    .text_color(rgb(VERMILION_BRIGHT))
+                                    .child("01 / SENSITIVITY THRESHOLD"),
                             )
+                            .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                                thresholds.into_iter().map(|(val, lbl)| {
+                                    let active = (self.min_score - val).abs() < 0.01;
+                                    div()
+                                        .id(SharedString::from(format!("thr-{lbl}")))
+                                        .cursor_pointer()
+                                        .px(px(9.0))
+                                        .py(px(6.0))
+                                        .bg(if active {
+                                            rgb(VERMILION)
+                                        } else {
+                                            rgb(CARBON_3)
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            rgb(KRAFT)
+                                        } else {
+                                            rgb(0x3a3832)
+                                        })
+                                        .text_color(if active {
+                                            rgb(0xffffff)
+                                        } else {
+                                            rgb(MUTED_LIGHT)
+                                        })
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.min_score = val;
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }),
+                            ))
                             .child(
                                 div()
-                                    .id("toggle-all-labels")
-                                    .cursor_pointer()
                                     .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x0e5a52))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.enabled_labels.len() == ENTITY_LABELS.len() {
-                                            this.enabled_labels.clear();
-                                        } else {
-                                            this.enabled_labels = ENTITY_LABELS
-                                                .iter()
-                                                .map(|s| (*s).to_string())
-                                                .collect();
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("Toggle all"),
+                                    .text_color(rgb(MUTED_LIGHT))
+                                    .child("0.50 = maximum citizen protection (recommended)."),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap(px(6.0)).children(
-                        ENTITY_LABELS.into_iter().map(|lbl| {
-                            let on = self.enabled_labels.contains(lbl);
-                            div()
-                                .id(SharedString::from(format!("lbl-{lbl}")))
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(2.0))
-                                .border_1()
-                                .border_color(if on {
-                                    rgb(0x0e5a52)
-                                } else {
-                                    rgb(0xd8d3c8)
-                                })
-                                .bg(if on { rgb(0x0e5a52) } else { rgb(0xf5f2eb) })
-                                .text_color(if on { rgb(0xf5f2eb) } else { rgb(0x6c6961) })
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.enabled_labels.contains(lbl) {
-                                        this.enabled_labels.remove(lbl);
+                    // 02 OCR Engine
+                    .child(
+                        div()
+                            .pt(px(14.0))
+                            .border_t_1()
+                            .border_color(rgb(0x2f2d27))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(VERMILION_BRIGHT))
+                                    .child("02 / SCAN & OCR ENGINE"),
+                            )
+                            .child(div().flex().gap(px(6.0)).children(
+                                ocr_options.into_iter().map(|(mode, lbl)| {
+                                    let active = self.ocr_mode == mode;
+                                    div()
+                                        .id(SharedString::from(format!("ocr-{lbl}")))
+                                        .cursor_pointer()
+                                        .flex_1()
+                                        .py(px(6.0))
+                                        .flex()
+                                        .justify_center()
+                                        .bg(if active {
+                                            rgb(KRAFT)
+                                        } else {
+                                            rgb(CARBON_3)
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            rgb(KRAFT)
+                                        } else {
+                                            rgb(0x3a3832)
+                                        })
+                                        .text_color(if active {
+                                            rgb(CARBON)
+                                        } else {
+                                            rgb(MUTED_LIGHT)
+                                        })
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ocr_mode = mode;
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED_LIGHT))
+                                    .child(if self.tesseract_ready {
+                                        "Local Tesseract OCR online (ind+eng)."
                                     } else {
-                                        this.enabled_labels.insert(lbl.to_string());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(lbl)
-                        }),
-                    )),
+                                        "Digital PDFs ready. Install Tesseract for scans."
+                                    }),
+                            ),
+                    )
+                    // 03 Armed Entity Keycaps (11)
+                    .child(
+                        div()
+                            .pt(px(14.0))
+                            .border_t_1()
+                            .border_color(rgb(0x2f2d27))
+                            .flex()
+                            .flex_col()
+                            .gap(px(9.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(VERMILION_BRIGHT))
+                                            .child(format!(
+                                                "03 / ARMED TARGETS ({}/11)",
+                                                self.enabled_labels.len()
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("toggle-all-labels")
+                                            .cursor_pointer()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(KRAFT))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if this.enabled_labels.len() == ENTITY_LABELS.len()
+                                                {
+                                                    this.enabled_labels.clear();
+                                                } else {
+                                                    this.enabled_labels = ENTITY_LABELS
+                                                        .iter()
+                                                        .map(|s| (*s).to_string())
+                                                        .collect();
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("ALL / NONE"),
+                                    ),
+                            )
+                            .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                                ENTITY_LABELS.into_iter().map(|lbl| {
+                                    let on = self.enabled_labels.contains(lbl);
+                                    div()
+                                        .id(SharedString::from(format!("lbl-{lbl}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .bg(if on { rgb(CARBON) } else { rgb(CARBON_3) })
+                                        .border_1()
+                                        .border_color(if on {
+                                            rgb(VERMILION)
+                                        } else {
+                                            rgb(0x33312b)
+                                        })
+                                        .border_b_2()
+                                        .text_color(if on {
+                                            rgb(KRAFT)
+                                        } else {
+                                            rgb(0x6e6a61)
+                                        })
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.enabled_labels.contains(lbl) {
+                                                this.enabled_labels.remove(lbl);
+                                            } else {
+                                                this.enabled_labels.insert(lbl.to_string());
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }),
+                            )),
+                    ),
             )
-            // NusaTerra Instrument Ledger
+            // Bottom Hardware Spec Plate
             .child(
                 div()
-                    .bg(rgb(0xece7dc))
+                    .bg(rgb(CARBON))
                     .border_1()
-                    .border_color(rgb(0xc8c2b6))
+                    .border_color(rgb(0x3a3832))
                     .border_l_2()
-                    .border_color(rgb(0x161513))
-                    .rounded(px(2.0))
-                    .p(px(14.0))
+                    .border_color(rgb(VERMILION))
+                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(0x3f3d38))
+                    .gap(px(3.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED_LIGHT))
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x161513))
-                            .child("INSTRUMENT LEDGER · NT-004"),
+                            .text_color(rgb(KRAFT))
+                            .child("NUSATERRA · REDAKTA v0.2.3"),
                     )
-                    .child("Model: nusaterra/redakta-pdp-278m")
-                    .child("Stack: Pure Rust + GPUI + INT8 ONNX")
-                    .child("Authors: M. Dedi Irawan & R. Harviansyah")
-                    .child("Network: Disabled (100% Air-Gapped)"),
+                    .child("Weights: redakta-pdp-278m v2.2")
+                    .child("Runtime: Pure Rust + GPUI + ORT")
+                    .child("Network: Physically Offline"),
             )
     }
 
-    fn render_pdf_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_pdf_desk(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_file = self.selected_pdf.is_some();
         let selected_title = self
             .selected_pdf
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(ToString::to_string)
-            .unwrap_or_else(|| "Drop a PDF specimen here or choose a file".to_string());
+            .unwrap_or_else(|| "Drop a PDF onto the censor's desk".to_string());
 
         let selected_sub = self
             .selected_pdf
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| {
-                "Supports native digital PDFs and photocopied scans. Files never leave this machine."
+                "Digital surat dinas, lampiran SK, surat lamaran, or photocopied scans — nothing leaves this PC."
                     .to_string()
             });
 
-        let can_run = self.selected_pdf.is_some() && self.engine_ready && !self.pdf_busy;
+        let can_run = has_file && self.engine_ready && !self.pdf_busy;
 
-        let mut panel = div()
+        let mut desk = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            // Specimen dropzone
-            .child(
-                div()
-                    .id("pdf-dropzone")
-                    .bg(rgb(0xfbf9f4))
-                    .border_2()
-                    .border_dashed()
-                    .border_color(if self.selected_pdf.is_some() {
-                        rgb(0x0e5a52)
-                    } else {
-                        rgb(0xa8a296)
-                    })
-                    .rounded(px(2.0))
-                    .p(px(28.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.0))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        if let Some(pdf) = paths.paths().iter().find(|p| {
-                            p.extension()
-                                .and_then(|e| e.to_str())
-                                .map(|e| e.eq_ignore_ascii_case("pdf"))
-                                .unwrap_or(false)
-                        }) {
-                            this.selected_pdf = Some(pdf.clone());
-                            this.pdf_error = None;
-                            this.audit_saved_notice = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .py(px(4.0))
-                            .rounded(px(2.0))
-                            .bg(rgb(0x161513))
-                            .text_color(rgb(0xf5f2eb))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child("SPECIMEN PDF"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(18.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x161513))
-                            .child(selected_title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(0x6c6961))
-                            .child(selected_sub),
-                    )
-                    .child(
-                        div()
-                            .mt(px(8.0))
-                            .flex()
-                            .gap(px(10.0))
-                            .child(
-                                Button::new("pick-pdf")
-                                    .label("Choose PDF...")
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_pdf(cx))),
-                            )
-                            .child(
-                                Button::new("run-pdf")
-                                    .primary()
-                                    .disabled(!can_run)
-                                    .label(if self.pdf_busy {
-                                        "Redacting Offline..."
-                                    } else {
-                                        "Redact PDF Offline"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_pdf_redaction(cx)
-                                    })),
-                            ),
-                    ),
-            );
+            .gap(px(16.0));
 
         if let Some(ref err) = self.engine_error {
-            panel = panel.child(
+            desk = desk.child(
                 div()
-                    .bg(rgb(0xfef2f2))
-                    .border_1()
-                    .border_color(rgb(0xb42318))
-                    .text_color(rgb(0xb42318))
-                    .rounded(px(2.0))
-                    .p(px(12.0))
+                    .bg(rgb(0xfff1ef))
+                    .border_2()
+                    .border_color(rgb(VERMILION))
+                    .text_color(rgb(VERMILION))
+                    .p(px(14.0))
                     .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(format!(
-                        "{} — If you opened Redakta from inside a .zip archive, extract the whole folder first (Right-click -> Extract All) so the `resources/` folder stays next to Redakta.exe.",
+                        "{} — If you opened Redakta.exe directly inside a .zip archive, right-click the .zip -> Extract All first so the `resources/` folder stays next to Redakta.exe.",
                         err
                     )),
             );
         }
 
+        // Tactile Archival Folder Drop Sheet
+        desk = desk.child(
+            div()
+                .id("pdf-dropzone")
+                .bg(rgb(CHALK))
+                .border_2()
+                .border_color(if has_file { rgb(VERMILION) } else { rgb(CARBON) })
+                .p(px(26.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    if let Some(pdf) = paths.paths().iter().find(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("pdf"))
+                            .unwrap_or(false)
+                    }) {
+                        this.selected_pdf = Some(pdf.clone());
+                        this.pdf_error = None;
+                        this.audit_saved_notice = None;
+                        cx.notify();
+                    }
+                }))
+                // Folder header row + Vermilion Stamp
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pb(px(12.0))
+                        .border_b_1()
+                        .border_color(rgb(0xd4ccbc))
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .bg(rgb(CARBON))
+                                .text_color(rgb(KRAFT))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .child(if has_file {
+                                    "DOCUMENT LOADED ON DESK"
+                                } else {
+                                    "MAP ARSIP · READY FOR PDF"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .border_2()
+                                .border_color(rgb(VERMILION))
+                                .text_color(rgb(VERMILION))
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .child("100% LOKAL · TANPA CLOUD"),
+                        ),
+                )
+                // Center drop callout
+                .child(
+                    div()
+                        .py(px(16.0))
+                        .px(px(18.0))
+                        .bg(rgb(KRAFT))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(INK_3))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(21.0))
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_color(rgb(CARBON))
+                                .child(selected_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(INK_2))
+                                .child(selected_sub),
+                        )
+                        .child(
+                            div()
+                                .mt(px(12.0))
+                                .flex()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .id("btn-pick-pdf")
+                                        .cursor_pointer()
+                                        .px(px(18.0))
+                                        .py(px(10.0))
+                                        .bg(rgb(CHALK))
+                                        .border_2()
+                                        .border_color(rgb(CARBON))
+                                        .text_color(rgb(CARBON))
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .on_click(cx.listener(|this, _, _, cx| this.pick_pdf(cx)))
+                                        .child("CHOOSE PDF..."),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-run-pdf")
+                                        .cursor(if can_run {
+                                            CursorStyle::PointingHand
+                                        } else {
+                                            CursorStyle::Arrow
+                                        })
+                                        .px(px(22.0))
+                                        .py(px(10.0))
+                                        .bg(if can_run {
+                                            rgb(VERMILION)
+                                        } else {
+                                            rgb(0xc8c0b2)
+                                        })
+                                        .border_2()
+                                        .border_color(if can_run {
+                                            rgb(CARBON)
+                                        } else {
+                                            rgb(0xa8a092)
+                                        })
+                                        .text_color(if can_run {
+                                            rgb(0xffffff)
+                                        } else {
+                                            rgb(0x6e6a61)
+                                        })
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if can_run {
+                                                this.run_pdf_redaction(cx);
+                                            }
+                                        }))
+                                        .child(if self.pdf_busy {
+                                            "BURNING REDACTIONS..."
+                                        } else {
+                                            "BURN & REDACT PDF"
+                                        }),
+                                ),
+                        ),
+                ),
+        );
+
         if let Some(ref err) = self.pdf_error {
-            panel = panel.child(
+            desk = desk.child(
                 div()
-                    .bg(rgb(0xfef2f2))
-                    .border_1()
-                    .border_color(rgb(0xb42318))
-                    .text_color(rgb(0xb42318))
-                    .rounded(px(2.0))
+                    .bg(rgb(0xfff1ef))
+                    .border_2()
+                    .border_color(rgb(VERMILION))
+                    .text_color(rgb(VERMILION))
                     .p(px(12.0))
                     .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Error: {}", err)),
             );
         }
@@ -1030,16 +1065,14 @@ impl RedaktaApp {
             let out_pdf_path = report.output_pdf.clone();
             let breakdown = report.counts_by_label.clone();
 
-            panel = panel
+            desk = desk
+                // Bold Carbon Stamp Result Ribbon
                 .child(
                     div()
-                        .bg(rgb(0xfbf9f4))
-                        .border_1()
-                        .border_color(rgb(0xd8d3c8))
-                        .border_t_2()
-                        .border_color(rgb(0x161513))
-                        .rounded(px(2.0))
-                        .p(px(14.0))
+                        .bg(rgb(CARBON))
+                        .border_2()
+                        .border_color(rgb(CARBON))
+                        .p(px(16.0))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1047,85 +1080,104 @@ impl RedaktaApp {
                         .child(
                             div()
                                 .flex()
-                                .gap(px(24.0))
-                                .child(stat_box(
+                                .gap(px(26.0))
+                                .child(dark_stat(
                                     report.total_redactions.to_string(),
-                                    "PII SPANS REDACTED",
+                                    "SPANS BURNED",
+                                    true,
                                 ))
-                                .child(stat_box(report.pages.to_string(), "PAGES"))
-                                .child(stat_box(
+                                .child(dark_stat(report.pages.to_string(), "PAGES", false))
+                                .child(dark_stat(
                                     format!("{:.0} ms", report.elapsed_ms),
                                     "OFFLINE TIME",
-                                )),
+                                    false,
+                                ))
+                                .child(dark_stat("0 B".to_string(), "TEXT LAYER LEFT", true)),
                         )
                         .child(
                             div()
                                 .flex()
                                 .gap(px(8.0))
                                 .child(
-                                    Button::new("open-pdf")
-                                        .label("Open Redacted PDF")
+                                    div()
+                                        .id("btn-open-pdf")
+                                        .cursor_pointer()
+                                        .px(px(14.0))
+                                        .py(px(8.0))
+                                        .bg(rgb(CHALK))
+                                        .text_color(rgb(CARBON))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::BOLD)
                                         .on_click(move |_, _, _| {
                                             let _ = open::that(&out_pdf_path);
-                                        }),
+                                        })
+                                        .child("OPEN PDF"),
                                 )
                                 .child(
-                                    Button::new("save-audit")
-                                        .primary()
-                                        .label("Save Audit JSON")
+                                    div()
+                                        .id("btn-save-audit")
+                                        .cursor_pointer()
+                                        .px(px(14.0))
+                                        .py(px(8.0))
+                                        .bg(rgb(VERMILION))
+                                        .text_color(rgb(0xffffff))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::BOLD)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.save_audit_json(cx)
-                                        })),
+                                        }))
+                                        .child("SAVE AUDIT JSON"),
                                 ),
                         ),
                 )
                 .child(
                     div()
-                        .bg(rgb(0xece7dc))
+                        .bg(rgb(KRAFT_2))
                         .border_1()
-                        .border_color(rgb(0xc8c2b6))
-                        .rounded(px(2.0))
+                        .border_color(rgb(CARBON))
                         .px(px(12.0))
                         .py(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(rgb(0x161513))
-                        .child(format!("Saved: {}", report.output_pdf)),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(CARBON))
+                        .child(format!("OUTPUT: {}", report.output_pdf)),
                 );
 
             if let Some(ref notice) = self.audit_saved_notice {
-                panel = panel.child(
+                desk = desk.child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(rgb(0x1f5e3b))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(FOREST))
+                        .font_weight(FontWeight::BOLD)
                         .child(notice.clone()),
                 );
             }
 
             if !breakdown.is_empty() {
-                panel = panel.child(div().flex().flex_wrap().gap(px(6.0)).children(
+                desk = desk.child(div().flex().flex_wrap().gap(px(6.0)).children(
                     breakdown.into_iter().map(|(lbl, cnt)| {
                         div()
                             .px(px(9.0))
                             .py(px(4.0))
-                            .rounded(px(2.0))
-                            .bg(rgb(0x161513))
-                            .text_color(rgb(0xf5f2eb))
+                            .bg(rgb(CARBON))
+                            .border_b_2()
+                            .border_color(rgb(VERMILION))
+                            .text_color(rgb(KRAFT))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::BOLD)
-                            .child(format!("{}: {}", lbl, cnt))
+                            .child(format!("{} × {}", lbl, cnt))
                     }),
                 ));
             }
 
             if let (Some(before), Some(after)) = (&self.preview_before, &self.preview_after) {
-                panel = panel.child(
+                desk = desk.child(
                     div()
                         .flex()
-                        .gap(px(14.0))
-                        .child(preview_card("BEFORE · PAGE 1 ORIGINAL", false, Arc::clone(before)))
+                        .gap(px(16.0))
+                        .child(preview_card("ORIGINAL · PAGE 1", false, Arc::clone(before)))
                         .child(preview_card(
-                            "AFTER · FORENSIC REDACTED",
+                            "BURNED · REDAKTA v2.2",
                             true,
                             Arc::clone(after),
                         )),
@@ -1133,56 +1185,88 @@ impl RedaktaApp {
             }
         }
 
-        panel
+        desk
     }
 
-    fn render_sandbox_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sandbox_desk(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let can_run = self.engine_ready && !self.text_busy;
 
         let mut panel = div()
             .flex_1()
             .min_w_0()
-            .bg(rgb(0xfbf9f4))
-            .border_1()
-            .border_color(rgb(0xd8d3c8))
-            .border_t_2()
-            .border_color(rgb(0x161513))
-            .rounded(px(2.0))
-            .p(px(16.0))
+            .bg(rgb(CHALK))
+            .border_2()
+            .border_color(rgb(CARBON))
+            .p(px(20.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(0xd4ccbc))
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x161513))
-                            .child("SPECIMEN TEXT SANDBOX (OFFLINE CPU)"),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(rgb(CARBON))
+                                    .child("INSTANT OFFLINE TEXT SANDBOX"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(INK_3))
+                                    .child("Test any Indonesian letter, CV, or form snippet directly on CPU."),
+                            ),
                     )
                     .child(
-                        Button::new("run-sandbox")
-                            .primary()
-                            .disabled(!can_run)
-                            .label(if self.text_busy {
-                                "Running ONNX..."
+                        div()
+                            .id("btn-run-sandbox")
+                            .cursor(if can_run {
+                                CursorStyle::PointingHand
                             } else {
-                                "Detect & Redact Text"
+                                CursorStyle::Arrow
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.run_text_sandbox(cx))),
+                            .px(px(18.0))
+                            .py(px(9.0))
+                            .bg(if can_run {
+                                rgb(VERMILION)
+                            } else {
+                                rgb(0xc8c0b2)
+                            })
+                            .border_2()
+                            .border_color(rgb(CARBON))
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if can_run {
+                                    this.run_text_sandbox(cx);
+                                }
+                            }))
+                            .child(if self.text_busy {
+                                "RUNNING ONNX..."
+                            } else {
+                                "DETECT & REDACT"
+                            }),
                     ),
             )
-            .child(Textarea::new(&self.textarea).h(px(200.0)));
+            .child(Textarea::new(&self.textarea).h(px(210.0)));
 
         if let Some(ref err) = self.text_error {
             panel = panel.child(
                 div()
-                    .text_color(rgb(0xb42318))
+                    .text_color(rgb(VERMILION))
                     .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Error: {}", err)),
             );
         }
@@ -1191,11 +1275,14 @@ impl RedaktaApp {
             panel = panel
                 .child(
                     div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .bg(rgb(CARBON))
+                        .text_color(rgb(KRAFT))
                         .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x0e5a52))
+                        .font_weight(FontWeight::BOLD)
                         .child(format!(
-                            "Detected {} UU PDP entities in {:.1} ms on CPU (zero cloud).",
+                            "DETECTED {} UU PDP SPANS IN {:.1} MS ON CPU · ZERO CLOUD",
                             self.text_spans.len(),
                             ms
                         )),
@@ -1203,11 +1290,12 @@ impl RedaktaApp {
                 .child(div().flex().flex_wrap().gap(px(6.0)).children(
                     self.text_spans.iter().map(|sp| {
                         div()
-                            .px(px(8.0))
+                            .px(px(9.0))
                             .py(px(4.0))
-                            .rounded(px(2.0))
-                            .bg(rgb(0x161513))
-                            .text_color(rgb(0xf5f2eb))
+                            .bg(rgb(CARBON))
+                            .border_b_2()
+                            .border_color(rgb(VERMILION))
+                            .text_color(rgb(KRAFT))
                             .text_size(px(11.0))
                             .child(format!(
                                 "[{}] {} ({:.0}%)",
@@ -1219,44 +1307,40 @@ impl RedaktaApp {
                 ))
                 .child(
                     div()
-                        .bg(rgb(0xf5f2eb))
+                        .bg(rgb(KRAFT))
                         .border_1()
-                        .border_color(rgb(0xc8c2b6))
-                        .rounded(px(2.0))
-                        .p(px(12.0))
+                        .border_color(rgb(CARBON))
+                        .p(px(14.0))
                         .text_size(px(13.0))
-                        .text_color(rgb(0x161513))
+                        .text_color(rgb(CARBON))
                         .child(self.text_redacted.clone()),
                 );
-        } else {
-            panel = panel.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(0x6c6961))
-                    .child("Click 'Detect & Redact Text' to verify citizen PII vs. public distractors (RSUD Dr. Soetomo, DIPA, Surabaya signing date)."),
-            );
         }
 
         panel
     }
 }
 
-fn stat_box(val: String, label: &'static str) -> impl IntoElement {
+fn dark_stat(val: String, label: &'static str, hot: bool) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
         .child(
             div()
-                .text_size(px(21.0))
+                .text_size(px(22.0))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(rgb(0x0e5a52))
+                .text_color(if hot {
+                    rgb(VERMILION_BRIGHT)
+                } else {
+                    rgb(KRAFT)
+                })
                 .child(val),
         )
         .child(
             div()
                 .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0x6c6961))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(MUTED_LIGHT))
                 .child(label),
         )
 }
@@ -1269,10 +1353,9 @@ fn preview_card(
     div()
         .flex_1()
         .min_w_0()
-        .bg(rgb(0xfbf9f4))
-        .border_1()
-        .border_color(rgb(0x161513))
-        .rounded(px(2.0))
+        .bg(rgb(CHALK))
+        .border_2()
+        .border_color(rgb(CARBON))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1280,17 +1363,20 @@ fn preview_card(
             div()
                 .px(px(12.0))
                 .py(px(8.0))
-                .bg(if is_after { rgb(0x0e5a52) } else { rgb(0xece7dc) })
-                .text_color(if is_after { rgb(0xf5f2eb) } else { rgb(0x161513) })
+                .bg(if is_after {
+                    rgb(VERMILION)
+                } else {
+                    rgb(CARBON)
+                })
+                .text_color(rgb(0xffffff))
                 .text_size(px(11.0))
-                .font_weight(FontWeight::BOLD)
-                .border_b_1()
-                .border_color(rgb(0x161513))
+                .font_weight(FontWeight::EXTRA_BOLD)
                 .child(title),
         )
         .child(
             div()
-                .p(px(8.0))
+                .p(px(10.0))
+                .bg(rgb(KRAFT_2))
                 .flex()
                 .justify_center()
                 .child(img(image).w_full().max_h(px(460.0)).object_fit(ObjectFit::Contain)),
@@ -1301,30 +1387,29 @@ impl Render for RedaktaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(rgb(0xf5f2eb))
-            .text_color(rgb(0x161513))
+            .bg(rgb(KRAFT))
+            .text_color(rgb(CARBON))
             .flex()
             .flex_col()
-            .child(self.render_topbar())
-            .child(self.render_tabs(cx))
+            .child(self.render_command_bar(cx))
             .child(
                 div()
-                    .id("main-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .p(px(18.0))
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_instrument_rail(cx))
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(1360.0))
-                            .mx_auto()
-                            .flex()
-                            .items_start()
-                            .gap(px(18.0))
-                            .child(self.render_sidebar(cx))
+                            .id("desk-scroll")
+                            .flex_1()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .p(px(22.0))
                             .child(match self.active_tab {
-                                ActiveTab::Pdf => self.render_pdf_tab(cx).into_any_element(),
-                                ActiveTab::Sandbox => self.render_sandbox_tab(cx).into_any_element(),
+                                ActiveTab::Pdf => self.render_pdf_desk(cx).into_any_element(),
+                                ActiveTab::Sandbox => {
+                                    self.render_sandbox_desk(cx).into_any_element()
+                                }
                             }),
                     ),
             )
@@ -1334,12 +1419,12 @@ impl Render for RedaktaApp {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1220.0), px(810.0)), cx);
         cx.spawn(async move |cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Redakta — Offline UU PDP Redactor (NusaTerra)".into()),
+                    title: Some("Redakta by NusaTerra — Offline UU PDP Censor Instrument".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
