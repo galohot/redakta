@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "crates/redakta-core",
+    "app/src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["M. Dedi Irawan", "Rivaldo Harviansyah"]
+homepage = "https://nusaterra.site"
+repository = "https://github.com/galohot/redakta"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

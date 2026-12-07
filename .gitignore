@@ -1,0 +1,9 @@
+/target/
+app/src-tauri/target/
+app/src-tauri/resources/model/
+app/src-tauri/resources/libs/
+app/src-tauri/resources/tessdata/
+vendor/
+*.pdf
+!web/paper/redakta-uupdp-2026.pdf
+.DS_Store

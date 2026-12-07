@@ -1,0 +1,97 @@
+name: Release Redakta Desktop App (All-in-One Offline)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            platform: ubuntu-22.04
+            pdfium_asset: pdfium-linux-x64.tgz
+            pdfium_lib: lib/libpdfium.so
+            rust_target: ""
+            args: "--bundles appimage,deb"
+          - name: windows-x64
+            platform: windows-latest
+            pdfium_asset: pdfium-win-x64.tgz
+            pdfium_lib: bin/pdfium.dll
+            rust_target: ""
+            args: "--bundles nsis,msi"
+          - name: macos-arm64
+            platform: macos-latest
+            pdfium_asset: pdfium-mac-arm64.tgz
+            pdfium_lib: lib/libpdfium.dylib
+            rust_target: "aarch64-apple-darwin"
+            args: "--bundles dmg --target aarch64-apple-darwin"
+          - name: macos-x64
+            platform: macos-latest
+            pdfium_asset: pdfium-mac-x64.tgz
+            pdfium_lib: lib/libpdfium.dylib
+            rust_target: "x86_64-apple-darwin"
+            args: "--bundles dmg --target x86_64-apple-darwin"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Download bundled Redakta INT8 ONNX model from Hugging Face
+        shell: bash
+        run: |
+          mkdir -p app/src-tauri/resources/model app/src-tauri/resources/libs app/src-tauri/resources/tessdata
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/model_int8.onnx" -o app/src-tauri/resources/model/model_int8.onnx
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/tokenizer.json" -o app/src-tauri/resources/model/tokenizer.json
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/config.json" -o app/src-tauri/resources/model/config.json
+
+      - name: Download prebuilt PDFium shared library & Indonesian OCR tessdata
+        shell: bash
+        run: |
+          curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/${{ matrix.pdfium_asset }}" -o pdfium.tgz
+          mkdir -p pdfium_tmp
+          tar -xzf pdfium.tgz -C pdfium_tmp
+          cp "pdfium_tmp/${{ matrix.pdfium_lib }}" app/src-tauri/resources/libs/
+          rm -rf pdfium_tmp pdfium.tgz
+          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ind.traineddata" -o app/src-tauri/resources/tessdata/ind.traineddata
+          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -o app/src-tauri/resources/tessdata/eng.traineddata
+
+      - name: Build bundled offline Redakta installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tagName: v__VERSION__
+          releaseName: "Redakta v__VERSION__ (All-in-One Offline UU PDP Redactor)"
+          releaseBody: |
+            ## Redakta by NusaTerra — 100% Offline Indonesian UU PDP PDF Redactor
+
+            Each installer (~280 MB) already includes:
+            - **Redakta PDP 278M INT8 ONNX** (`nusaterra/redakta-pdp-278m`, 265 MB)
+            - Native Rust ONNX Runtime + Hugging Face `tokenizers` (zero Python, zero GPU)
+            - Prebuilt PDFium renderer + Indonesian/English OCR data (`ind` + `eng`)
+
+            Zero cloud API calls — you can unplug Wi-Fi before first launch.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

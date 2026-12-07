@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Redakta",
+  "version": "0.1.0",
+  "identifier": "site.nusaterra.redakta",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Redakta — Offline UU PDP Redactor (NusaTerra)",
+        "width": 1160,
+        "height": 780,
+        "minWidth": 880,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": [
+      "resources/**/*"
+    ],
+    "publisher": "NusaTerra",
+    "shortDescription": "Air-gapped Indonesian UU PDP (UU No. 27/2022) PDF & OCR PII Redactor",
+    "longDescription": "Redakta by NusaTerra is a 100% offline desktop application powered by a bundled 265 MB INT8 ONNX model that detects and irreversibly redacts 11 Indonesian UU PDP personal data classes from digital and scanned PDFs without cloud APIs or a GPU."
+  }
+}
