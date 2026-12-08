@@ -1,30 +1,43 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use base64::Engine as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::Root;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use redakta_core::engine::RedaktaEngine;
 use redakta_core::ocr::check_tesseract_available;
-use redakta_core::pdf::{bind_pdfium, redact_pdf};
+use redakta_core::pdf::{
+    bind_pdfium, burn_scanned_pdf, render_page_preview_png, scan_pdf, PreviewStyle,
+    ScannedDocument,
+};
 use redakta_core::{DetectedSpan, OcrMode, RedactOptions, RedactReport, ENTITY_LABELS};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-// Sovereign Press & Censor's Desk palette (shared with nusaterra.site & redakta.nusaterra.site)
-const KRAFT: u32 = 0xf2ece1;
-const KRAFT_2: u32 = 0xe7dfd0;
-const CHALK: u32 = 0xfaf7f0;
-const CARBON: u32 = 0x121210;
-const CARBON_2: u32 = 0x1b1a17;
-const CARBON_3: u32 = 0x262520;
-const INK_2: u32 = 0x3d3a34;
-const INK_3: u32 = 0x6c675d;
-const MUTED_LIGHT: u32 = 0xa8a296;
-const VERMILION: u32 = 0xd9381e;
-const VERMILION_BRIGHT: u32 = 0xff6e54;
-const FOREST: u32 = 0x17603c;
+// Obsidian Precision palette (Zed x Linear x Ghostty) — shared with nusaterra.site & redakta.nusaterra.site
+const BG_VOID: u32 = 0x090a0d;
+const BG_CHROME: u32 = 0x111318;
+const BG_ELEVATED: u32 = 0x171a21;
+const BG_HOVER: u32 = 0x1f242e;
+const BORDER_SUBTLE: u32 = 0x222631;
+const BORDER_STRONG: u32 = 0x323846;
+
+const TEXT_PRIMARY: u32 = 0xf2f4f8;
+const TEXT_SECONDARY: u32 = 0x9aa2b1;
+const TEXT_MUTED: u32 = 0x646c7a;
+
+const CRIMSON: u32 = 0xef4444;
+const CRIMSON_SOFT: u32 = 0x281317;
+const CRIMSON_BORDER: u32 = 0x5c222a;
+
+const EMERALD: u32 = 0x10b981;
+const EMERALD_SOFT: u32 = 0x0d231c;
+const EMERALD_BORDER: u32 = 0x1b4d3c;
+
+const AMBER: u32 = 0xf59e0b;
+const AMBER_SOFT: u32 = 0x251d0e;
+const AMBER_BORDER: u32 = 0x523f18;
 
 const SAMPLE_ID_LETTER: &str = "\
 Kepada Yth.,
@@ -112,6 +125,17 @@ fn resolve_resource_paths() -> ResourcePaths {
     }
 }
 
+fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = clean.chars().count();
+    if count <= max_chars {
+        clean
+    } else {
+        let head: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", head)
+    }
+}
+
 struct RedaktaApp {
     paths: ResourcePaths,
     engine: Arc<Mutex<Option<RedaktaEngine>>>,
@@ -125,13 +149,19 @@ struct RedaktaApp {
     ocr_mode: OcrMode,
     enabled_labels: BTreeSet<String>,
 
-    // PDF Desk state
+    // PDF Workbench state (Scan -> Review -> Burn)
     selected_pdf: Option<PathBuf>,
-    pdf_busy: bool,
+    scanned_doc: Option<Arc<ScannedDocument>>,
+    active_finding_ids: HashSet<usize>,
+    current_page: usize, // 0-based index into scanned_doc.pages
+    preview_style: PreviewStyle,
+    page_preview: Option<Arc<gpui_kit::Image>>,
+    needs_rescan: bool,
+
+    pdf_scanning: bool,
+    pdf_burning: bool,
     pdf_error: Option<String>,
-    pdf_report: Option<RedactReport>,
-    preview_before: Option<Arc<gpui_kit::Image>>,
-    preview_after: Option<Arc<gpui_kit::Image>>,
+    burn_report: Option<RedactReport>,
     audit_saved_notice: Option<String>,
 
     // Text Sandbox state
@@ -173,6 +203,9 @@ impl RedaktaApp {
                         *engine_arc.lock().unwrap() = Some(eng);
                         app.engine_ready = true;
                         app.engine_error = None;
+                        if app.selected_pdf.is_some() && app.scanned_doc.is_none() && !app.pdf_scanning {
+                            app.run_pdf_scan(cx);
+                        }
                     }
                     Err(e) => {
                         app.engine_ready = false;
@@ -196,11 +229,16 @@ impl RedaktaApp {
             ocr_mode: OcrMode::Auto,
             enabled_labels,
             selected_pdf: None,
-            pdf_busy: false,
+            scanned_doc: None,
+            active_finding_ids: HashSet::new(),
+            current_page: 0,
+            preview_style: PreviewStyle::ReviewOverlay,
+            page_preview: None,
+            needs_rescan: false,
+            pdf_scanning: false,
+            pdf_burning: false,
             pdf_error: None,
-            pdf_report: None,
-            preview_before: None,
-            preview_after: None,
+            burn_report: None,
             audit_saved_notice: None,
             textarea,
             text_busy: false,
@@ -226,28 +264,27 @@ impl RedaktaApp {
                 let _ = this.update(cx, |app, cx| {
                     app.selected_pdf = Some(path);
                     app.pdf_error = None;
+                    app.burn_report = None;
                     app.audit_saved_notice = None;
-                    cx.notify();
+                    app.active_tab = ActiveTab::Pdf;
+                    if app.engine_ready {
+                        app.run_pdf_scan(cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
             }
         })
         .detach();
     }
 
-    fn run_pdf_redaction(&mut self, cx: &mut Context<Self>) {
+    fn run_pdf_scan(&mut self, cx: &mut Context<Self>) {
         let Some(input_path) = self.selected_pdf.clone() else {
             return;
         };
-        if self.pdf_busy || !self.engine_ready {
+        if self.pdf_scanning || self.pdf_burning || !self.engine_ready {
             return;
         }
-
-        let stem = input_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("document");
-        let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
-        let output_path = parent.join(format!("{}_REDACTED.pdf", stem));
 
         let opts = RedactOptions {
             min_score: self.min_score,
@@ -261,65 +298,181 @@ impl RedaktaApp {
                 .tessdata_dir
                 .as_ref()
                 .map(|p| p.display().to_string()),
-            include_preview: true,
+            include_preview: false,
         };
 
-        self.pdf_busy = true;
+        self.pdf_scanning = true;
         self.pdf_error = None;
+        self.burn_report = None;
         self.audit_saved_notice = None;
+        self.needs_rescan = false;
         cx.notify();
 
         let engine_arc = Arc::clone(&self.engine);
         let pdfium_dir = self.paths.pdfium_dir.clone();
 
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let res: Result<(ScannedDocument, Vec<u8>), String> = cx
                 .background_executor()
                 .spawn(async move {
+                    let pdfium = bind_pdfium(pdfium_dir.as_deref()).map_err(|e| e.to_string())?;
                     let mut guard = engine_arc.lock().unwrap();
                     let eng = guard
                         .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("ONNX engine not loaded"))?;
-                    let pdfium = bind_pdfium(pdfium_dir.as_deref())?;
-                    let report = redact_pdf(eng, &pdfium, &input_path, &output_path, &opts)?;
+                        .ok_or_else(|| "Model is still loading.".to_string())?;
+                    let scanned =
+                        scan_pdf(eng, &pdfium, &input_path, &opts).map_err(|e| e.to_string())?;
 
-                    let before_img = report.preview_before_b64.as_deref().and_then(|b64| {
-                        base64::engine::general_purpose::STANDARD
-                            .decode(b64)
-                            .ok()
-                            .map(|bytes| {
-                                Arc::new(gpui_kit::Image::from_bytes(
-                                    gpui_kit::ImageFormat::Png,
-                                    bytes,
-                                ))
-                            })
-                    });
-                    let after_img = report.preview_after_b64.as_deref().and_then(|b64| {
-                        base64::engine::general_purpose::STANDARD
-                            .decode(b64)
-                            .ok()
-                            .map(|bytes| {
-                                Arc::new(gpui_kit::Image::from_bytes(
-                                    gpui_kit::ImageFormat::Png,
-                                    bytes,
-                                ))
-                            })
-                    });
-                    Ok::<_, anyhow::Error>((report, before_img, after_img))
+                    let all_ids: HashSet<usize> = scanned
+                        .pages
+                        .iter()
+                        .flat_map(|p| p.findings.iter().map(|f| f.id))
+                        .collect();
+
+                    let first_png = if let Some(first_page) = scanned.pages.first() {
+                        render_page_preview_png(
+                            first_page,
+                            &all_ids,
+                            PreviewStyle::ReviewOverlay,
+                            1100,
+                        )
+                        .map_err(|e| e.to_string())?
+                    } else {
+                        Vec::new()
+                    };
+
+                    Ok((scanned, first_png))
                 })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                app.pdf_busy = false;
-                match result {
-                    Ok((report, before_img, after_img)) => {
-                        app.pdf_report = Some(report);
-                        app.preview_before = before_img;
-                        app.preview_after = after_img;
+                app.pdf_scanning = false;
+                match res {
+                    Ok((scanned, png_bytes)) => {
+                        let all_ids: HashSet<usize> = scanned
+                            .pages
+                            .iter()
+                            .flat_map(|p| p.findings.iter().map(|f| f.id))
+                            .collect();
+                        app.active_finding_ids = all_ids;
+                        app.current_page = 0;
+                        app.preview_style = PreviewStyle::ReviewOverlay;
+                        app.page_preview = if png_bytes.is_empty() {
+                            None
+                        } else {
+                            Some(Arc::new(gpui_kit::Image::from_bytes(
+                                gpui_kit::ImageFormat::Png,
+                                png_bytes,
+                            )))
+                        };
+                        app.scanned_doc = Some(Arc::new(scanned));
                         app.pdf_error = None;
                     }
                     Err(e) => {
-                        app.pdf_error = Some(e.to_string());
+                        app.pdf_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_current_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(scanned) = self.scanned_doc.clone() else {
+            return;
+        };
+        let page_idx = self
+            .current_page
+            .min(scanned.pages.len().saturating_sub(1));
+        let active_ids = self.active_finding_ids.clone();
+        let style = self.preview_style;
+
+        cx.spawn(async move |this, cx| {
+            let res: Result<Vec<u8>, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(page) = scanned.pages.get(page_idx) else {
+                        return Ok(Vec::new());
+                    };
+                    render_page_preview_png(page, &active_ids, style, 1100)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(bytes) = res {
+                    if !bytes.is_empty() {
+                        app.page_preview = Some(Arc::new(gpui_kit::Image::from_bytes(
+                            gpui_kit::ImageFormat::Png,
+                            bytes,
+                        )));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_burn_export(&mut self, cx: &mut Context<Self>) {
+        let Some(scanned) = self.scanned_doc.clone() else {
+            return;
+        };
+        if self.pdf_burning || self.pdf_scanning {
+            return;
+        }
+
+        let input_path = scanned.input_pdf.clone();
+        let stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
+        let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
+        let output_path = parent.join(format!("{}_REDACTED.pdf", stem));
+
+        let active_ids = self.active_finding_ids.clone();
+        let page_idx = self
+            .current_page
+            .min(scanned.pages.len().saturating_sub(1));
+
+        self.pdf_burning = true;
+        self.pdf_error = None;
+        self.audit_saved_notice = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res: Result<(RedactReport, Vec<u8>), String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let report = burn_scanned_pdf(&scanned, &active_ids, &output_path, false)
+                        .map_err(|e| e.to_string())?;
+                    let burned_png = if let Some(page) = scanned.pages.get(page_idx) {
+                        render_page_preview_png(page, &active_ids, PreviewStyle::Burned, 1100)
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((report, burned_png))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.pdf_burning = false;
+                match res {
+                    Ok((report, burned_png)) => {
+                        app.burn_report = Some(report);
+                        app.preview_style = PreviewStyle::Burned;
+                        if !burned_png.is_empty() {
+                            app.page_preview = Some(Arc::new(gpui_kit::Image::from_bytes(
+                                gpui_kit::ImageFormat::Png,
+                                burned_png,
+                            )));
+                        }
+                        app.pdf_error = None;
+                    }
+                    Err(e) => {
+                        app.pdf_error = Some(e);
                     }
                 }
                 cx.notify();
@@ -329,43 +482,49 @@ impl RedaktaApp {
     }
 
     fn save_audit_json(&mut self, cx: &mut Context<Self>) {
-        let Some(report) = self.pdf_report.clone() else {
+        let Some(report) = self.burn_report.clone() else {
             return;
         };
-        let mut clean = report.clone();
-        clean.preview_before_b64 = None;
-        clean.preview_after_b64 = None;
-        let default_name = Path::new(&clean.output_pdf)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| format!("{}_AUDIT.json", s))
-            .unwrap_or_else(|| "redakta_audit.json".to_string());
+        let default_name = format!(
+            "{}_audit.json",
+            Path::new(&report.output_pdf)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("redakta")
+        );
 
         cx.spawn(async move |this, cx| {
-            let saved = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let dest = rfd::FileDialog::new()
+                    let save_path = rfd::FileDialog::new()
                         .set_file_name(&default_name)
                         .add_filter("JSON Audit Log", &["json"])
-                        .save_file()?;
-                    let json = serde_json::to_string_pretty(&clean).ok()?;
-                    std::fs::write(&dest, json).ok()?;
-                    Some(dest)
+                        .save_file();
+                    if let Some(p) = save_path {
+                        let json = serde_json::to_string_pretty(&report)
+                            .map_err(|e| e.to_string())?;
+                        std::fs::write(&p, json).map_err(|e| e.to_string())?;
+                        Ok(Some(p.display().to_string()))
+                    } else {
+                        Ok(None)
+                    }
                 })
                 .await;
 
-            if let Some(path) = saved {
-                let _ = this.update(cx, |app, cx| {
-                    app.audit_saved_notice = Some(format!("Audit saved: {}", path.display()));
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Some(p)) => app.audit_saved_notice = Some(format!("Audit saved: {}", p)),
+                    Ok(None) => {}
+                    Err(e) => app.pdf_error = Some(e),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    fn run_text_sandbox(&mut self, cx: &mut Context<Self>) {
+    fn run_text_redaction(&mut self, cx: &mut Context<Self>) {
         if self.text_busy || !self.engine_ready {
             return;
         }
@@ -379,52 +538,47 @@ impl RedaktaApp {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let res: Result<(Vec<DetectedSpan>, String, f64), String> = cx
                 .background_executor()
                 .spawn(async move {
+                    let t0 = std::time::Instant::now();
                     let mut guard = engine_arc.lock().unwrap();
                     let eng = guard
                         .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("ONNX engine not loaded"))?;
-                    let t0 = std::time::Instant::now();
-                    let all = eng.predict_text(&text)?;
-                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        .ok_or_else(|| "Model is still loading.".to_string())?;
+                    let mut spans = eng.predict_text(&text).map_err(|e| e.to_string())?;
+                    spans.retain(|s| s.score >= min_score && enabled.contains(&s.label));
 
-                    let spans: Vec<DetectedSpan> = all
-                        .into_iter()
-                        .filter(|s| {
-                            s.score >= min_score
-                                && (enabled.is_empty() || enabled.contains(&s.label))
-                        })
-                        .collect();
-
-                    let mut redacted = String::with_capacity(text.len());
+                    let mut out = String::with_capacity(text.len());
                     let mut cursor = 0usize;
                     for sp in &spans {
                         if sp.start >= cursor && sp.end <= text.len() {
-                            redacted.push_str(&text[cursor..sp.start]);
-                            redacted.push_str(&format!("[{}]", sp.label));
+                            out.push_str(&text[cursor..sp.start]);
+                            out.push('[');
+                            out.push_str(&sp.label);
+                            out.push(']');
                             cursor = sp.end;
                         }
                     }
-                    if cursor <= text.len() {
-                        redacted.push_str(&text[cursor..]);
+                    if cursor < text.len() {
+                        out.push_str(&text[cursor..]);
                     }
-                    Ok::<_, anyhow::Error>((spans, redacted, elapsed_ms))
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    Ok((spans, out, ms))
                 })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
                 app.text_busy = false;
-                match result {
-                    Ok((spans, redacted, elapsed_ms)) => {
+                match res {
+                    Ok((spans, redacted, ms)) => {
                         app.text_spans = spans;
                         app.text_redacted = redacted;
-                        app.text_elapsed_ms = Some(elapsed_ms);
+                        app.text_elapsed_ms = Some(ms);
                         app.text_error = None;
                     }
                     Err(e) => {
-                        app.text_error = Some(e.to_string());
+                        app.text_error = Some(e);
                     }
                 }
                 cx.notify();
@@ -433,30 +587,70 @@ impl RedaktaApp {
         .detach();
     }
 
-    fn render_command_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (led_col, status_text) = if self.engine_ready {
-            (rgb(0x22c55e), "ARMED · v2.2 INT8 ONNX".to_string())
-        } else if self.engine_error.is_some() {
-            (rgb(VERMILION_BRIGHT), "MODEL MISSING".to_string())
+    fn toggle_label(&mut self, label: &str, cx: &mut Context<Self>) {
+        let now_enabled = if self.enabled_labels.contains(label) {
+            self.enabled_labels.remove(label);
+            false
         } else {
-            (rgb(0xf59e0b), "LOADING 265 MB ONNX...".to_string())
+            self.enabled_labels.insert(label.to_string());
+            true
         };
 
-        let pdf_on = self.active_tab == ActiveTab::Pdf;
-        let sb_on = self.active_tab == ActiveTab::Sandbox;
+        if let Some(scanned) = self.scanned_doc.clone() {
+            for p in &scanned.pages {
+                for f in &p.findings {
+                    if f.label == label {
+                        if now_enabled {
+                            self.active_finding_ids.insert(f.id);
+                        } else {
+                            self.active_finding_ids.remove(&f.id);
+                        }
+                    }
+                }
+            }
+            self.burn_report = None;
+            self.refresh_current_preview(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn total_findings_count(&self) -> usize {
+        self.scanned_doc
+            .as_ref()
+            .map(|d| d.pages.iter().map(|p| p.findings.len()).sum())
+            .unwrap_or(0)
+    }
+
+    fn armed_findings_count(&self) -> usize {
+        self.active_finding_ids.len()
+    }
+
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc_filename = self
+            .selected_pdf
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+
+        let page_count = self.scanned_doc.as_ref().map(|d| d.pages.len()).unwrap_or(0);
+        let cur_page = self.current_page;
+        let armed_count = self.armed_findings_count();
+        let has_scanned = self.scanned_doc.is_some();
 
         div()
             .w_full()
-            .bg(rgb(CARBON))
-            .border_b_2()
-            .border_color(rgb(VERMILION))
-            .px(px(20.0))
-            .py(px(12.0))
+            .h(px(48.0))
+            .px(px(14.0))
+            .bg(rgb(BG_CHROME))
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(16.0))
-            // Left: Seal + Wordmark
+            .gap(px(12.0))
+            // Left: Brand monogram + Mode Switcher
             .child(
                 div()
                     .flex()
@@ -464,293 +658,870 @@ impl RedaktaApp {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .bg(rgb(CARBON))
-                            .border_2()
-                            .border_color(rgb(KRAFT))
                             .flex()
-                            .flex_col()
                             .items_center()
-                            .justify_between()
-                            .py(px(4.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(rgb(KRAFT))
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded(px(5.0))
+                                    .bg(rgb(BG_ELEVATED))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
                                     .child("RD"),
                             )
-                            .child(div().w(px(22.0)).h(px(4.0)).bg(rgb(VERMILION))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
                             .child(
                                 div()
                                     .flex()
                                     .items_baseline()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(18.0))
-                                            .font_weight(FontWeight::EXTRA_BOLD)
-                                            .text_color(rgb(KRAFT))
-                                            .child("REDAKTA"),
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("Redakta"),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(10.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(MUTED_LIGHT))
-                                            .child("BY NUSATERRA"),
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child("v0.2.5"),
                                     ),
+                            ),
+                    )
+                    .child(div().w(px(1.0)).h(px(18.0)).bg(rgb(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .p(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(BG_VOID))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id("tab-pdf")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(if self.active_tab == ActiveTab::Pdf {
+                                        rgb(BG_HOVER)
+                                    } else {
+                                        rgb(BG_VOID)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if self.active_tab == ActiveTab::Pdf {
+                                        rgb(TEXT_PRIMARY)
+                                    } else {
+                                        rgb(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_tab = ActiveTab::Pdf;
+                                        cx.notify();
+                                    }))
+                                    .child("PDF Workbench"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED_LIGHT))
-                                    .child("Air-Gapped UU PDP (UU No. 27/2022) Censor Instrument"),
+                                    .id("tab-sandbox")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(if self.active_tab == ActiveTab::Sandbox {
+                                        rgb(BG_HOVER)
+                                    } else {
+                                        rgb(BG_VOID)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if self.active_tab == ActiveTab::Sandbox {
+                                        rgb(TEXT_PRIMARY)
+                                    } else {
+                                        rgb(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_tab = ActiveTab::Sandbox;
+                                        cx.notify();
+                                    }))
+                                    .child("Text Sandbox"),
                             ),
                     ),
             )
-            // Center: Hardware Mode Switcher
-            .child(
-                div()
-                    .bg(rgb(CARBON_3))
-                    .border_1()
-                    .border_color(rgb(0x3a3832))
-                    .p(px(3.0))
-                    .flex()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .id("mode-pdf")
-                            .cursor_pointer()
-                            .px(px(14.0))
-                            .py(px(6.0))
-                            .bg(if pdf_on { rgb(VERMILION) } else { rgb(CARBON_3) })
-                            .text_color(if pdf_on { rgb(0xffffff) } else { rgb(MUTED_LIGHT) })
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::BOLD)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Pdf;
-                                cx.notify();
-                            }))
-                            .child("PDF DESK"),
-                    )
-                    .child(
-                        div()
-                            .id("mode-sandbox")
-                            .cursor_pointer()
-                            .px(px(14.0))
-                            .py(px(6.0))
-                            .bg(if sb_on { rgb(VERMILION) } else { rgb(CARBON_3) })
-                            .text_color(if sb_on { rgb(0xffffff) } else { rgb(MUTED_LIGHT) })
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::BOLD)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Sandbox;
-                                cx.notify();
-                            }))
-                            .child("TEXT SANDBOX"),
-                    ),
-            )
-            // Right: Live Hardware LED + Offline Stamp
+            // Center: Document navigation & View Mode (only in PDF mode when scanned)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .bg(rgb(CARBON_2))
-                            .border_1()
-                            .border_color(rgb(0x3a3832))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(div().w(px(8.0)).h(px(8.0)).rounded(px(99.0)).bg(led_col))
+                    .when(
+                        self.active_tab == ActiveTab::Pdf && has_scanned,
+                        |el| {
+                            el.child(
+                                div()
+                                    .max_w(px(220.0))
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(doc_filename.clone().unwrap_or_default()),
+                            )
+                            .when(page_count > 1, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgb(BG_ELEVATED))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .child(
+                                            div()
+                                                .id("prev-pg")
+                                                .px(px(5.0))
+                                                .cursor_pointer()
+                                                .text_size(px(11.5))
+                                                .text_color(if cur_page > 0 {
+                                                    rgb(TEXT_PRIMARY)
+                                                } else {
+                                                    rgb(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.current_page > 0 {
+                                                        this.current_page -= 1;
+                                                        this.refresh_current_preview(cx);
+                                                    }
+                                                }))
+                                                .child("<"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child(format!(
+                                                    "{} / {}",
+                                                    cur_page + 1,
+                                                    page_count
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("next-pg")
+                                                .px(px(5.0))
+                                                .cursor_pointer()
+                                                .text_size(px(11.5))
+                                                .text_color(if cur_page + 1 < page_count {
+                                                    rgb(TEXT_PRIMARY)
+                                                } else {
+                                                    rgb(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let n = this
+                                                        .scanned_doc
+                                                        .as_ref()
+                                                        .map(|d| d.pages.len())
+                                                        .unwrap_or(0);
+                                                    if this.current_page + 1 < n {
+                                                        this.current_page += 1;
+                                                        this.refresh_current_preview(cx);
+                                                    }
+                                                }))
+                                                .child(">"),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(KRAFT))
-                                    .child(status_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px(px(9.0))
-                            .py(px(5.0))
-                            .border_1()
-                            .border_color(rgb(VERMILION))
-                            .text_color(rgb(VERMILION_BRIGHT))
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .child("ZERO CLOUD"),
+                                    .p(px(2.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(BG_VOID))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .children(
+                                        [
+                                            (PreviewStyle::ReviewOverlay, "Review"),
+                                            (PreviewStyle::Burned, "Burned"),
+                                            (PreviewStyle::Original, "Original"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(st, label)| {
+                                            let active = self.preview_style == st;
+                                            div()
+                                                .id(SharedString::from(format!("view-{}", label)))
+                                                .px(px(8.0))
+                                                .py(px(3.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .bg(if active {
+                                                    rgb(BG_HOVER)
+                                                } else {
+                                                    rgb(BG_VOID)
+                                                })
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if active {
+                                                    rgb(TEXT_PRIMARY)
+                                                } else {
+                                                    rgb(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.preview_style = st;
+                                                    this.refresh_current_preview(cx);
+                                                }))
+                                                .child(label)
+                                        }),
+                                    ),
+                            )
+                        },
                     ),
             )
-    }
-
-    fn render_instrument_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let thresholds: [(f32, &str); 4] = [
-            (0.50, "0.50 STRICT"),
-            (0.65, "0.65"),
-            (0.80, "0.80"),
-            (0.92, "0.92"),
-        ];
-
-        let ocr_options: [(OcrMode, &str); 3] = [
-            (OcrMode::Auto, "AUTO"),
-            (OcrMode::Never, "DIGITAL"),
-            (OcrMode::Always, "OCR"),
-        ];
-
-        div()
-            .w(px(292.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(rgb(CARBON_2))
-            .border_r_2()
-            .border_color(rgb(CARBON))
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(px(16.0))
+            // Right: Primary Actions
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(18.0))
-                    // 01 Sensitivity Switches
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(VERMILION_BRIGHT))
-                                    .child("01 / SENSITIVITY THRESHOLD"),
-                            )
-                            .child(div().flex().flex_wrap().gap(px(6.0)).children(
-                                thresholds.into_iter().map(|(val, lbl)| {
-                                    let active = (self.min_score - val).abs() < 0.01;
-                                    div()
-                                        .id(SharedString::from(format!("thr-{lbl}")))
-                                        .cursor_pointer()
-                                        .px(px(9.0))
-                                        .py(px(6.0))
-                                        .bg(if active {
-                                            rgb(VERMILION)
-                                        } else {
-                                            rgb(CARBON_3)
-                                        })
-                                        .border_1()
-                                        .border_color(if active {
-                                            rgb(KRAFT)
-                                        } else {
-                                            rgb(0x3a3832)
-                                        })
-                                        .text_color(if active {
-                                            rgb(0xffffff)
-                                        } else {
-                                            rgb(MUTED_LIGHT)
-                                        })
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.min_score = val;
-                                            cx.notify();
-                                        }))
-                                        .child(lbl)
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(self.active_tab == ActiveTab::Pdf, |el| {
+                        el.child(
+                            div()
+                                .id("toolbar-open-pdf")
+                                .px(px(11.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(rgb(BG_ELEVATED))
+                                .border_1()
+                                .border_color(rgb(BORDER_STRONG))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_pdf(cx);
+                                }))
+                                .child(if self.selected_pdf.is_some() {
+                                    "Open Another..."
+                                } else {
+                                    "Open PDF..."
                                 }),
-                            ))
-                            .child(
+                        )
+                        .when(self.needs_rescan && self.selected_pdf.is_some(), |el| {
+                            el.child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED_LIGHT))
-                                    .child("0.50 = maximum citizen protection (recommended)."),
-                            ),
-                    )
-                    // 02 OCR Engine
-                    .child(
-                        div()
-                            .pt(px(14.0))
-                            .border_t_1()
-                            .border_color(rgb(0x2f2d27))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(VERMILION_BRIGHT))
-                                    .child("02 / SCAN & OCR ENGINE"),
+                                    .id("toolbar-rescan")
+                                    .px(px(11.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(AMBER_SOFT))
+                                    .border_1()
+                                    .border_color(rgb(AMBER_BORDER))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(AMBER))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_pdf_scan(cx);
+                                    }))
+                                    .child("Re-scan PDF"),
                             )
-                            .child(div().flex().gap(px(6.0)).children(
-                                ocr_options.into_iter().map(|(mode, lbl)| {
-                                    let active = self.ocr_mode == mode;
-                                    div()
-                                        .id(SharedString::from(format!("ocr-{lbl}")))
-                                        .cursor_pointer()
-                                        .flex_1()
-                                        .py(px(6.0))
-                                        .flex()
-                                        .justify_center()
-                                        .bg(if active {
-                                            rgb(KRAFT)
-                                        } else {
-                                            rgb(CARBON_3)
-                                        })
-                                        .border_1()
-                                        .border_color(if active {
-                                            rgb(KRAFT)
-                                        } else {
-                                            rgb(0x3a3832)
-                                        })
-                                        .text_color(if active {
-                                            rgb(CARBON)
-                                        } else {
-                                            rgb(MUTED_LIGHT)
-                                        })
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ocr_mode = mode;
-                                            cx.notify();
-                                        }))
-                                        .child(lbl)
-                                }),
-                            ))
-                            .child(
+                        })
+                        .when(has_scanned && !self.needs_rescan, |el| {
+                            let disabled = self.pdf_burning || self.pdf_scanning;
+                            el.child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED_LIGHT))
-                                    .child(if self.tesseract_ready {
-                                        "Local Tesseract OCR online (ind+eng)."
+                                    .id("toolbar-burn")
+                                    .px(px(13.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if disabled {
+                                        rgb(BG_ELEVATED)
                                     } else {
-                                        "Digital PDFs ready. Install Tesseract for scans."
+                                        rgb(CRIMSON)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if disabled {
+                                        rgb(TEXT_MUTED)
+                                    } else {
+                                        rgb(0xffffff)
+                                    })
+                                    .when(!disabled, |b| b.cursor_pointer())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_burn_export(cx);
+                                    }))
+                                    .child(if self.pdf_burning {
+                                        "Burning PDF...".to_string()
+                                    } else {
+                                        format!("Burn & Export ({})", armed_count)
                                     }),
-                            ),
-                    )
-                    // 03 Armed Entity Keycaps (11)
+                            )
+                        })
+                    })
+                    .when(self.active_tab == ActiveTab::Sandbox, |el| {
+                        let can_run = self.engine_ready && !self.text_busy;
+                        el.child(
+                            div()
+                                .id("toolbar-scan-text")
+                                .px(px(13.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(if can_run {
+                                    rgb(TEXT_PRIMARY)
+                                } else {
+                                    rgb(BG_ELEVATED)
+                                })
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if can_run {
+                                    rgb(BG_VOID)
+                                } else {
+                                    rgb(TEXT_MUTED)
+                                })
+                                .when(can_run, |b| b.cursor_pointer())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_text_redaction(cx);
+                                }))
+                                .child(if self.text_busy {
+                                    "Scanning..."
+                                } else {
+                                    "Run Local Scan"
+                                }),
+                        )
+                    }),
+            )
+    }
+
+    fn render_document_stage(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut stage = div()
+            .id("doc-stage")
+            .flex_1()
+            .h_full()
+            .bg(rgb(BG_VOID))
+            .overflow_y_scroll()
+            .p(px(24.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(16.0));
+
+        // Engine missing error banner (e.g. running .exe inside Windows ZIP preview)
+        if let Some(ref err) = self.engine_error {
+            let zip_hint = err.contains("not found") || err.contains("No such file");
+            stage = stage.child(
+                div()
+                    .w_full()
+                    .max_w(px(760.0))
+                    .p(px(14.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(CRIMSON_SOFT))
+                    .border_1()
+                    .border_color(rgb(CRIMSON_BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
                     .child(
                         div()
-                            .pt(px(14.0))
-                            .border_t_1()
-                            .border_color(rgb(0x2f2d27))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xfca5a5))
+                            .child(format!("Model load error: {}", err)),
+                    )
+                    .when(zip_hint, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child("Extract the full .zip archive before launching Redakta.exe, or install with Redakta-setup.exe."),
+                        )
+                    }),
+            );
+        }
+
+        if let Some(ref err) = self.pdf_error {
+            stage = stage.child(
+                div()
+                    .w_full()
+                    .max_w(px(760.0))
+                    .p(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(CRIMSON_SOFT))
+                    .border_1()
+                    .border_color(rgb(CRIMSON_BORDER))
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xfca5a5))
+                    .child(err.clone()),
+            );
+        }
+
+        // Post-burn verified completion bar
+        if let Some(ref report) = self.burn_report {
+            let output_name = Path::new(&report.output_pdf)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&report.output_pdf)
+                .to_string();
+
+            stage = stage.child(
+                div()
+                    .w_full()
+                    .max_w(px(780.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(EMERALD_SOFT))
+                    .border_1()
+                    .border_color(rgb(EMERALD_BORDER))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
-                            .gap(px(9.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x6ee7b7))
+                                    .child(format!(
+                                        "Burned {} redactions into {} ({:.0} ms · 0 text bytes left)",
+                                        report.total_redactions, output_name, report.elapsed_ms
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(
+                                        self.audit_saved_notice
+                                            .clone()
+                                            .unwrap_or_else(|| report.output_pdf.clone()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("stage-save-audit")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(rgb(BG_CHROME))
+                            .border_1()
+                            .border_color(rgb(EMERALD_BORDER))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0x6ee7b7))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_audit_json(cx);
+                            }))
+                            .child("Export Audit JSON"),
+                    ),
+            );
+        }
+
+        // Scanning state
+        if self.pdf_scanning {
+            return stage.child(
+                div()
+                    .mt(px(80.0))
+                    .w_full()
+                    .max_w(px(440.0))
+                    .p(px(24.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(BG_CHROME))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Scanning document locally..."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child("Running PDFium + local OCR (if scanned) + Redakta v2.2 INT8 ONNX."),
+                    ),
+            );
+        }
+
+        // Loaded document preview
+        if let Some(ref preview_img) = self.page_preview {
+            let page_meta = self.scanned_doc.as_ref().and_then(|d| {
+                d.pages.get(self.current_page).map(|p| {
+                    let armed_on_page = p
+                        .findings
+                        .iter()
+                        .filter(|f| self.active_finding_ids.contains(&f.id))
+                        .count();
+                    (p.page_num, d.pages.len(), p.used_ocr, armed_on_page, p.findings.len())
+                })
+            });
+
+            return stage
+                .when_some(page_meta, |el, (pg, total, ocr, armed, found)| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .max_w(px(780.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!(
+                                "Page {} of {} · {}",
+                                pg,
+                                total,
+                                if ocr {
+                                    "Scanned image (Tesseract ind+eng OCR)"
+                                } else {
+                                    "Digital text layer (PDFium)"
+                                }
+                            ))
+                            .child(format!(
+                                "{} / {} hits armed on this page · {}",
+                                armed,
+                                found,
+                                match self.preview_style {
+                                    PreviewStyle::ReviewOverlay => "Review Overlay",
+                                    PreviewStyle::Burned => "Burned Preview",
+                                    PreviewStyle::Original => "Original Page",
+                                }
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(780.0))
+                        .p(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(BG_CHROME))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .child(
+                            img(preview_img.clone())
+                                .w_full()
+                                .rounded(px(4.0))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                );
+        }
+
+        // Empty state (Linear / Zed calm document prompt)
+        stage.child(
+            div()
+                .mt(px(72.0))
+                .w_full()
+                .max_w(px(480.0))
+                .p(px(28.0))
+                .rounded(px(12.0))
+                .bg(rgb(BG_CHROME))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(px(99.0))
+                        .bg(rgb(EMERALD_SOFT))
+                        .border_1()
+                        .border_color(rgb(EMERALD_BORDER))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(0x6ee7b7))
+                        .child("AIR-GAPPED · UU NO. 27/2022"),
+                )
+                .child(
+                    div()
+                        .text_size(px(19.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Open a PDF to scan and review"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("Every detected NIK, name, address, or account is highlighted for review before permanent pixel burn."),
+                )
+                .child(
+                    div()
+                        .pt(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("empty-choose-pdf")
+                                .px(px(18.0))
+                                .py(px(9.0))
+                                .rounded(px(7.0))
+                                .cursor_pointer()
+                                .bg(rgb(TEXT_PRIMARY))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(BG_VOID))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_pdf(cx);
+                                }))
+                                .child("Choose PDF Document..."),
+                        )
+                        .child(
+                            div()
+                                .id("empty-try-sandbox")
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(7.0))
+                                .cursor_pointer()
+                                .bg(rgb(BG_ELEVATED))
+                                .border_1()
+                                .border_color(rgb(BORDER_STRONG))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_tab = ActiveTab::Sandbox;
+                                    cx.notify();
+                                }))
+                                .child("Try Text Sandbox"),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .pt(px(14.0))
+                        .mt(px(4.0))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .justify_between()
+                        .text_size(px(10.5))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("265 MB INT8 ONNX")
+                        .child("Digital & Scanned OCR")
+                        .child("0 Network Sockets"),
+                ),
+        )
+    }
+
+    fn render_inspector_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let total_hits = self.total_findings_count();
+        let armed_hits = self.armed_findings_count();
+        let all_findings: Vec<(usize, usize, String, f32, String, bool)> = self
+            .scanned_doc
+            .as_ref()
+            .map(|d| {
+                d.pages
+                    .iter()
+                    .flat_map(|p| {
+                        p.findings.iter().map(|f| {
+                            (
+                                f.id,
+                                f.page,
+                                f.label.clone(),
+                                f.score,
+                                truncate_snippet(&f.text, 34),
+                                self.active_finding_ids.contains(&f.id),
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        div()
+            .w(px(320.0))
+            .h_full()
+            .bg(rgb(BG_CHROME))
+            .border_l_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Top Controls Block
+            .child(
+                div()
+                    .p(px(14.0))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    // Sensitivity
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("SENSITIVITY THRESHOLD")
+                                    .child(format!("{:.2}", self.min_score)),
+                            )
+                            .child(
+                                div()
+                                    .p(px(2.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(BG_VOID))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .flex()
+                                    .gap(px(2.0))
+                                    .children(
+                                        [
+                                            (0.50_f32, "0.50 Strict"),
+                                            (0.65_f32, "0.65"),
+                                            (0.80_f32, "0.80"),
+                                            (0.92_f32, "0.92"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(val, lbl)| {
+                                            let active = (self.min_score - val).abs() < 0.005;
+                                            div()
+                                                .id(SharedString::from(format!("thr-{}", lbl)))
+                                                .flex_1()
+                                                .py(px(4.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .justify_center()
+                                                .bg(if active {
+                                                    rgb(BG_HOVER)
+                                                } else {
+                                                    rgb(BG_VOID)
+                                                })
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if active {
+                                                    rgb(TEXT_PRIMARY)
+                                                } else {
+                                                    rgb(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.min_score = val;
+                                                    if this.scanned_doc.is_some() {
+                                                        this.needs_rescan = true;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        }),
+                                    ),
+                            ),
+                    )
+                    // OCR Mode
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("OCR PIPELINE")
+                                    .child(if self.tesseract_ready {
+                                        "ind+eng ready"
+                                    } else {
+                                        "missing binary"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .p(px(2.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(BG_VOID))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .flex()
+                                    .gap(px(2.0))
+                                    .children(
+                                        [
+                                            (OcrMode::Auto, "Auto"),
+                                            (OcrMode::Never, "Digital"),
+                                            (OcrMode::Always, "Force OCR"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(mode, lbl)| {
+                                            let active = self.ocr_mode == mode;
+                                            div()
+                                                .id(SharedString::from(format!("ocr-{}", lbl)))
+                                                .flex_1()
+                                                .py(px(4.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .justify_center()
+                                                .bg(if active {
+                                                    rgb(BG_HOVER)
+                                                } else {
+                                                    rgb(BG_VOID)
+                                                })
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if active {
+                                                    rgb(TEXT_PRIMARY)
+                                                } else {
+                                                    rgb(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ocr_mode = mode;
+                                                    if this.scanned_doc.is_some() {
+                                                        this.needs_rescan = true;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        }),
+                                    ),
+                            ),
+                    )
+                    // 11 UU PDP Entity Filters
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .flex()
@@ -759,678 +1530,651 @@ impl RedaktaApp {
                                     .child(
                                         div()
                                             .text_size(px(10.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(VERMILION_BRIGHT))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT_MUTED))
                                             .child(format!(
-                                                "03 / ARMED TARGETS ({}/11)",
+                                                "UU PDP CLASSES ({}/11)",
                                                 self.enabled_labels.len()
                                             )),
                                     )
                                     .child(
                                         div()
-                                            .id("toggle-all-labels")
+                                            .id("toggle-all-classes")
                                             .cursor_pointer()
                                             .text_size(px(10.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(KRAFT))
+                                            .text_color(rgb(TEXT_SECONDARY))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.enabled_labels.len() == ENTITY_LABELS.len()
-                                                {
-                                                    this.enabled_labels.clear();
-                                                } else {
+                                                let enable_all =
+                                                    this.enabled_labels.len() != ENTITY_LABELS.len();
+                                                if enable_all {
                                                     this.enabled_labels = ENTITY_LABELS
                                                         .iter()
                                                         .map(|s| (*s).to_string())
                                                         .collect();
+                                                } else {
+                                                    this.enabled_labels.clear();
                                                 }
-                                                cx.notify();
+                                                if let Some(scanned) = this.scanned_doc.clone() {
+                                                    if enable_all {
+                                                        this.active_finding_ids = scanned
+                                                            .pages
+                                                            .iter()
+                                                            .flat_map(|p| {
+                                                                p.findings.iter().map(|f| f.id)
+                                                            })
+                                                            .collect();
+                                                    } else {
+                                                        this.active_finding_ids.clear();
+                                                    }
+                                                    this.burn_report = None;
+                                                    this.refresh_current_preview(cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
                                             }))
-                                            .child("ALL / NONE"),
+                                            .child(
+                                                if self.enabled_labels.len() == ENTITY_LABELS.len() {
+                                                    "Clear"
+                                                } else {
+                                                    "All"
+                                                },
+                                            ),
                                     ),
                             )
-                            .child(div().flex().flex_wrap().gap(px(6.0)).children(
-                                ENTITY_LABELS.into_iter().map(|lbl| {
+                            .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                                ENTITY_LABELS.iter().map(|&lbl| {
                                     let on = self.enabled_labels.contains(lbl);
                                     div()
-                                        .id(SharedString::from(format!("lbl-{lbl}")))
+                                        .id(SharedString::from(format!("cls-{}", lbl)))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
                                         .cursor_pointer()
-                                        .px(px(8.0))
-                                        .py(px(5.0))
-                                        .bg(if on { rgb(CARBON) } else { rgb(CARBON_3) })
+                                        .bg(if on {
+                                            rgb(CRIMSON_SOFT)
+                                        } else {
+                                            rgb(BG_ELEVATED)
+                                        })
                                         .border_1()
                                         .border_color(if on {
-                                            rgb(VERMILION)
+                                            rgb(CRIMSON_BORDER)
                                         } else {
-                                            rgb(0x33312b)
+                                            rgb(BORDER_SUBTLE)
                                         })
-                                        .border_b_2()
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(if on {
-                                            rgb(KRAFT)
+                                            rgb(0xfca5a5)
                                         } else {
-                                            rgb(0x6e6a61)
+                                            rgb(TEXT_MUTED)
                                         })
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::BOLD)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.enabled_labels.contains(lbl) {
-                                                this.enabled_labels.remove(lbl);
-                                            } else {
-                                                this.enabled_labels.insert(lbl.to_string());
-                                            }
-                                            cx.notify();
+                                            this.toggle_label(lbl, cx);
                                         }))
                                         .child(lbl)
                                 }),
                             )),
                     ),
             )
-            // Bottom Hardware Spec Plate
+            // Findings Inspector Header
             .child(
                 div()
-                    .bg(rgb(CARBON))
-                    .border_1()
-                    .border_color(rgb(0x3a3832))
-                    .border_l_2()
-                    .border_color(rgb(VERMILION))
-                    .p(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(MUTED_LIGHT))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(KRAFT))
-                            .child("NUSATERRA · REDAKTA v0.2.3"),
-                    )
-                    .child("Weights: redakta-pdp-278m v2.2")
-                    .child("Runtime: Pure Rust + GPUI + ORT")
-                    .child("Network: Physically Offline"),
-            )
-    }
-
-    fn render_pdf_desk(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_file = self.selected_pdf.is_some();
-        let selected_title = self
-            .selected_pdf
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "Drop a PDF onto the censor's desk".to_string());
-
-        let selected_sub = self
-            .selected_pdf
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| {
-                "Digital surat dinas, lampiran SK, surat lamaran, or photocopied scans — nothing leaves this PC."
-                    .to_string()
-            });
-
-        let can_run = has_file && self.engine_ready && !self.pdf_busy;
-
-        let mut desk = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(16.0));
-
-        if let Some(ref err) = self.engine_error {
-            desk = desk.child(
-                div()
-                    .bg(rgb(0xfff1ef))
-                    .border_2()
-                    .border_color(rgb(VERMILION))
-                    .text_color(rgb(VERMILION))
-                    .p(px(14.0))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "{} — If you opened Redakta.exe directly inside a .zip archive, right-click the .zip -> Extract All first so the `resources/` folder stays next to Redakta.exe.",
-                        err
-                    )),
-            );
-        }
-
-        // Tactile Archival Folder Drop Sheet
-        desk = desk.child(
-            div()
-                .id("pdf-dropzone")
-                .bg(rgb(CHALK))
-                .border_2()
-                .border_color(if has_file { rgb(VERMILION) } else { rgb(CARBON) })
-                .p(px(26.0))
-                .flex()
-                .flex_col()
-                .gap(px(16.0))
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                    if let Some(pdf) = paths.paths().iter().find(|p| {
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.eq_ignore_ascii_case("pdf"))
-                            .unwrap_or(false)
-                    }) {
-                        this.selected_pdf = Some(pdf.clone());
-                        this.pdf_error = None;
-                        this.audit_saved_notice = None;
-                        cx.notify();
-                    }
-                }))
-                // Folder header row + Vermilion Stamp
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pb(px(12.0))
-                        .border_b_1()
-                        .border_color(rgb(0xd4ccbc))
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .bg(rgb(CARBON))
-                                .text_color(rgb(KRAFT))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::BOLD)
-                                .child(if has_file {
-                                    "DOCUMENT LOADED ON DESK"
-                                } else {
-                                    "MAP ARSIP · READY FOR PDF"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .px(px(9.0))
-                                .py(px(3.0))
-                                .border_2()
-                                .border_color(rgb(VERMILION))
-                                .text_color(rgb(VERMILION))
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .child("100% LOKAL · TANPA CLOUD"),
-                        ),
-                )
-                // Center drop callout
-                .child(
-                    div()
-                        .py(px(16.0))
-                        .px(px(18.0))
-                        .bg(rgb(KRAFT))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(rgb(INK_3))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(21.0))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .text_color(rgb(CARBON))
-                                .child(selected_title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(INK_2))
-                                .child(selected_sub),
-                        )
-                        .child(
-                            div()
-                                .mt(px(12.0))
-                                .flex()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .id("btn-pick-pdf")
-                                        .cursor_pointer()
-                                        .px(px(18.0))
-                                        .py(px(10.0))
-                                        .bg(rgb(CHALK))
-                                        .border_2()
-                                        .border_color(rgb(CARBON))
-                                        .text_color(rgb(CARBON))
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .on_click(cx.listener(|this, _, _, cx| this.pick_pdf(cx)))
-                                        .child("CHOOSE PDF..."),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-run-pdf")
-                                        .cursor(if can_run {
-                                            CursorStyle::PointingHand
-                                        } else {
-                                            CursorStyle::Arrow
-                                        })
-                                        .px(px(22.0))
-                                        .py(px(10.0))
-                                        .bg(if can_run {
-                                            rgb(VERMILION)
-                                        } else {
-                                            rgb(0xc8c0b2)
-                                        })
-                                        .border_2()
-                                        .border_color(if can_run {
-                                            rgb(CARBON)
-                                        } else {
-                                            rgb(0xa8a092)
-                                        })
-                                        .text_color(if can_run {
-                                            rgb(0xffffff)
-                                        } else {
-                                            rgb(0x6e6a61)
-                                        })
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if can_run {
-                                                this.run_pdf_redaction(cx);
-                                            }
-                                        }))
-                                        .child(if self.pdf_busy {
-                                            "BURNING REDACTIONS..."
-                                        } else {
-                                            "BURN & REDACT PDF"
-                                        }),
-                                ),
-                        ),
-                ),
-        );
-
-        if let Some(ref err) = self.pdf_error {
-            desk = desk.child(
-                div()
-                    .bg(rgb(0xfff1ef))
-                    .border_2()
-                    .border_color(rgb(VERMILION))
-                    .text_color(rgb(VERMILION))
-                    .p(px(12.0))
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Error: {}", err)),
-            );
-        }
-
-        if let Some(ref report) = self.pdf_report {
-            let out_pdf_path = report.output_pdf.clone();
-            let breakdown = report.counts_by_label.clone();
-
-            desk = desk
-                // Bold Carbon Stamp Result Ribbon
-                .child(
-                    div()
-                        .bg(rgb(CARBON))
-                        .border_2()
-                        .border_color(rgb(CARBON))
-                        .p(px(16.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(26.0))
-                                .child(dark_stat(
-                                    report.total_redactions.to_string(),
-                                    "SPANS BURNED",
-                                    true,
-                                ))
-                                .child(dark_stat(report.pages.to_string(), "PAGES", false))
-                                .child(dark_stat(
-                                    format!("{:.0} ms", report.elapsed_ms),
-                                    "OFFLINE TIME",
-                                    false,
-                                ))
-                                .child(dark_stat("0 B".to_string(), "TEXT LAYER LEFT", true)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .id("btn-open-pdf")
-                                        .cursor_pointer()
-                                        .px(px(14.0))
-                                        .py(px(8.0))
-                                        .bg(rgb(CHALK))
-                                        .text_color(rgb(CARBON))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .on_click(move |_, _, _| {
-                                            let _ = open::that(&out_pdf_path);
-                                        })
-                                        .child("OPEN PDF"),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-save-audit")
-                                        .cursor_pointer()
-                                        .px(px(14.0))
-                                        .py(px(8.0))
-                                        .bg(rgb(VERMILION))
-                                        .text_color(rgb(0xffffff))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_audit_json(cx)
-                                        }))
-                                        .child("SAVE AUDIT JSON"),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .bg(rgb(KRAFT_2))
-                        .border_1()
-                        .border_color(rgb(CARBON))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(CARBON))
-                        .child(format!("OUTPUT: {}", report.output_pdf)),
-                );
-
-            if let Some(ref notice) = self.audit_saved_notice {
-                desk = desk.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgb(FOREST))
-                        .font_weight(FontWeight::BOLD)
-                        .child(notice.clone()),
-                );
-            }
-
-            if !breakdown.is_empty() {
-                desk = desk.child(div().flex().flex_wrap().gap(px(6.0)).children(
-                    breakdown.into_iter().map(|(lbl, cnt)| {
-                        div()
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .bg(rgb(CARBON))
-                            .border_b_2()
-                            .border_color(rgb(VERMILION))
-                            .text_color(rgb(KRAFT))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(format!("{} × {}", lbl, cnt))
-                    }),
-                ));
-            }
-
-            if let (Some(before), Some(after)) = (&self.preview_before, &self.preview_after) {
-                desk = desk.child(
-                    div()
-                        .flex()
-                        .gap(px(16.0))
-                        .child(preview_card("ORIGINAL · PAGE 1", false, Arc::clone(before)))
-                        .child(preview_card(
-                            "BURNED · REDAKTA v2.2",
-                            true,
-                            Arc::clone(after),
-                        )),
-                );
-            }
-        }
-
-        desk
-    }
-
-    fn render_sandbox_desk(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_run = self.engine_ready && !self.text_busy;
-
-        let mut panel = div()
-            .flex_1()
-            .min_w_0()
-            .bg(rgb(CHALK))
-            .border_2()
-            .border_color(rgb(CARBON))
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(
-                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pb(px(10.0))
-                    .border_b_1()
-                    .border_color(rgb(0xd4ccbc))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(rgb(CARBON))
-                                    .child("INSTANT OFFLINE TEXT SANDBOX"),
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("DETECTED FINDINGS"),
+                            )
+                            .when(self.scanned_doc.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(99.0))
+                                        .bg(if armed_hits > 0 {
+                                            rgb(CRIMSON_SOFT)
+                                        } else {
+                                            rgb(EMERALD_SOFT)
+                                        })
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if armed_hits > 0 {
+                                            rgb(0xfca5a5)
+                                        } else {
+                                            rgb(0x6ee7b7)
+                                        })
+                                        .child(format!("{}/{}", armed_hits, total_hits)),
+                                )
+                            }),
+                    )
+                    .when(total_hits > 0, |el| {
+                        let all_armed = armed_hits == total_hits;
+                        el.child(
+                            div()
+                                .id("toggle-all-findings")
+                                .cursor_pointer()
+                                .text_size(px(10.5))
+                                .text_color(rgb(TEXT_MUTED))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(scanned) = this.scanned_doc.clone() {
+                                        if all_armed {
+                                            this.active_finding_ids.clear();
+                                        } else {
+                                            this.active_finding_ids = scanned
+                                                .pages
+                                                .iter()
+                                                .flat_map(|p| p.findings.iter().map(|f| f.id))
+                                                .collect();
+                                        }
+                                        this.burn_report = None;
+                                        this.refresh_current_preview(cx);
+                                    }
+                                }))
+                                .child(if all_armed { "Uncheck all" } else { "Arm all" }),
+                        )
+                    }),
+            )
+            // Scrollable Findings List
+            .child(
+                div()
+                    .id("findings-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .when(self.scanned_doc.is_none(), |el| {
+                        el.child(
+                            div()
+                                .p(px(12.0))
+                                .text_size(px(11.5))
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Open a PDF to inspect detected UU PDP spans here. You can uncheck any item before burning."),
+                        )
+                    })
+                    .when(
+                        self.scanned_doc.is_some() && all_findings.is_empty(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(EMERALD_SOFT))
+                                    .border_1()
+                                    .border_color(rgb(EMERALD_BORDER))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x6ee7b7))
+                                    .child("No citizen PII detected at this threshold."),
+                            )
+                        },
+                    )
+                    .children(all_findings.into_iter().map(
+                        |(id, page_num, label, score, snippet, armed)| {
+                            div()
+                                .id(SharedString::from(format!("finding-{}", id)))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(if armed {
+                                    rgb(BG_ELEVATED)
+                                } else {
+                                    rgb(BG_VOID)
+                                })
+                                .border_1()
+                                .border_color(if armed {
+                                    rgb(BORDER_STRONG)
+                                } else {
+                                    rgb(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.active_finding_ids.contains(&id) {
+                                        this.active_finding_ids.remove(&id);
+                                    } else {
+                                        this.active_finding_ids.insert(id);
+                                    }
+                                    this.current_page = page_num.saturating_sub(1);
+                                    this.burn_report = None;
+                                    this.refresh_current_preview(cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .w(px(13.0))
+                                                        .h(px(13.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(if armed {
+                                                            rgb(CRIMSON)
+                                                        } else {
+                                                            rgb(BG_CHROME)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if armed {
+                                                            rgb(CRIMSON)
+                                                        } else {
+                                                            rgb(BORDER_STRONG)
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(px(9.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(0xffffff))
+                                                        .child(if armed { "x" } else { "" }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(5.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(if armed {
+                                                            rgb(CRIMSON_SOFT)
+                                                        } else {
+                                                            rgb(BG_CHROME)
+                                                        })
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(if armed {
+                                                            rgb(0xfca5a5)
+                                                        } else {
+                                                            rgb(TEXT_MUTED)
+                                                        })
+                                                        .child(label),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!(
+                                                    "P{} · {:.0}%",
+                                                    page_num,
+                                                    score * 100.0
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .pl(px(19.0))
+                                        .text_size(px(11.5))
+                                        .text_color(if armed {
+                                            rgb(TEXT_PRIMARY)
+                                        } else {
+                                            rgb(TEXT_MUTED)
+                                        })
+                                        .child(snippet),
+                                )
+                        },
+                    )),
+            )
+    }
+
+    fn render_sandbox_workspace(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_1()
+            .h_full()
+            .bg(rgb(BG_VOID))
+            .p(px(20.0))
+            .flex()
+            .gap(px(16.0))
+            .overflow_hidden()
+            // Left: Input document text
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(BG_CHROME))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("INPUT TEXT SPECIMEN"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(INK_3))
-                                    .child("Test any Indonesian letter, CV, or form snippet directly on CPU."),
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Offline INT8 ONNX inference"),
                             ),
                     )
                     .child(
                         div()
-                            .id("btn-run-sandbox")
-                            .cursor(if can_run {
-                                CursorStyle::PointingHand
+                            .flex_1()
+                            .rounded(px(6.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .overflow_hidden()
+                            .child(Textarea::new(&self.textarea).h_full()),
+                    )
+                    .when_some(self.text_error.clone(), |el, err| {
+                        el.child(
+                            div()
+                                .p(px(10.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(CRIMSON_SOFT))
+                                .border_1()
+                                .border_color(rgb(CRIMSON_BORDER))
+                                .text_size(px(11.5))
+                                .text_color(rgb(0xfca5a5))
+                                .child(err),
+                        )
+                    }),
+            )
+            // Right: Redacted output + detected spans
+            .child(
+                div()
+                    .id("sandbox-output-scroll")
+                    .flex_1()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(BG_CHROME))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("REDACTED OUTPUT"),
+                            )
+                            .when_some(self.text_elapsed_ms, |el, ms| {
+                                el.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(99.0))
+                                        .bg(rgb(EMERALD_SOFT))
+                                        .border_1()
+                                        .border_color(rgb(EMERALD_BORDER))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(0x6ee7b7))
+                                        .child(format!(
+                                            "{} spans · {:.1} ms",
+                                            self.text_spans.len(),
+                                            ms
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .p(px(14.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(BG_VOID))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .text_size(px(12.5))
+                            .text_color(if self.text_redacted.is_empty() {
+                                rgb(TEXT_MUTED)
                             } else {
-                                CursorStyle::Arrow
+                                rgb(TEXT_PRIMARY)
                             })
-                            .px(px(18.0))
-                            .py(px(9.0))
-                            .bg(if can_run {
-                                rgb(VERMILION)
+                            .child(if self.text_redacted.is_empty() {
+                                "Click \"Run Local Scan\" in the top bar to test live Indonesian UU PDP detection.".to_string()
                             } else {
-                                rgb(0xc8c0b2)
+                                self.text_redacted.clone()
+                            }),
+                    )
+                    .when(!self.text_spans.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child("MATCHED ENTITIES"),
+                                )
+                                .children(self.text_spans.iter().map(|sp| {
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(BG_ELEVATED))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .px(px(5.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(rgb(CRIMSON_SOFT))
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(0xfca5a5))
+                                                        .child(sp.label.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .child(sp.text.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(format!("{:.0}%", sp.score * 100.0)),
+                                        )
+                                })),
+                        )
+                    }),
+            )
+            // Keep right inspector accessible in Sandbox too for sensitivity/class toggles
+            .child(self.render_inspector_rail(cx))
+    }
+
+    fn render_status_bar(&self) -> impl IntoElement {
+        let model_status = if self.engine_ready {
+            ("Redakta v2.2 INT8 (265 MB)", EMERALD)
+        } else if self.engine_error.is_some() {
+            ("Model missing", CRIMSON)
+        } else {
+            ("Loading ONNX model...", AMBER)
+        };
+
+        let last_timing = self
+            .burn_report
+            .as_ref()
+            .map(|r| format!("Burned in {:.0} ms", r.elapsed_ms))
+            .or_else(|| {
+                self.scanned_doc
+                    .as_ref()
+                    .map(|d| format!("Scanned in {:.0} ms", d.scan_elapsed_ms))
+            })
+            .or_else(|| {
+                self.text_elapsed_ms
+                    .map(|ms| format!("Text scan: {:.1} ms", ms))
+            })
+            .unwrap_or_else(|| "Idle".to_string());
+
+        div()
+            .w_full()
+            .h(px(26.0))
+            .px(px(14.0))
+            .bg(rgb(BG_CHROME))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(10.5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(rgb(EMERALD)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("OFFLINE · 0 SOCKETS"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(rgb(model_status.1)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(model_status.0),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_color(if self.tesseract_ready {
+                                rgb(TEXT_MUTED)
+                            } else {
+                                rgb(AMBER)
                             })
-                            .border_2()
-                            .border_color(rgb(CARBON))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if can_run {
-                                    this.run_text_sandbox(cx);
-                                }
-                            }))
-                            .child(if self.text_busy {
-                                "RUNNING ONNX..."
+                            .child(if self.tesseract_ready {
+                                "OCR: Tesseract ind+eng"
                             } else {
-                                "DETECT & REDACT"
+                                "OCR: Not detected"
                             }),
                     ),
             )
-            .child(Textarea::new(&self.textarea).h(px(210.0)));
-
-        if let Some(ref err) = self.text_error {
-            panel = panel.child(
+            .child(
                 div()
-                    .text_color(rgb(VERMILION))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Error: {}", err)),
-            );
-        }
-
-        if let Some(ms) = self.text_elapsed_ms {
-            panel = panel
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .bg(rgb(CARBON))
-                        .text_color(rgb(KRAFT))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .child(format!(
-                            "DETECTED {} UU PDP SPANS IN {:.1} MS ON CPU · ZERO CLOUD",
-                            self.text_spans.len(),
-                            ms
-                        )),
-                )
-                .child(div().flex().flex_wrap().gap(px(6.0)).children(
-                    self.text_spans.iter().map(|sp| {
-                        div()
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .bg(rgb(CARBON))
-                            .border_b_2()
-                            .border_color(rgb(VERMILION))
-                            .text_color(rgb(KRAFT))
-                            .text_size(px(11.0))
-                            .child(format!(
-                                "[{}] {} ({:.0}%)",
-                                sp.label,
-                                sp.text,
-                                sp.score * 100.0
-                            ))
-                    }),
-                ))
-                .child(
-                    div()
-                        .bg(rgb(KRAFT))
-                        .border_1()
-                        .border_color(rgb(CARBON))
-                        .p(px(14.0))
-                        .text_size(px(13.0))
-                        .text_color(rgb(CARBON))
-                        .child(self.text_redacted.clone()),
-                );
-        }
-
-        panel
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(last_timing)
+                    .child("UU PDP (27/2022) · NusaTerra"),
+            )
     }
-}
-
-fn dark_stat(val: String, label: &'static str, hot: bool) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .text_size(px(22.0))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(if hot {
-                    rgb(VERMILION_BRIGHT)
-                } else {
-                    rgb(KRAFT)
-                })
-                .child(val),
-        )
-        .child(
-            div()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(MUTED_LIGHT))
-                .child(label),
-        )
-}
-
-fn preview_card(
-    title: &'static str,
-    is_after: bool,
-    image: Arc<gpui_kit::Image>,
-) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .bg(rgb(CHALK))
-        .border_2()
-        .border_color(rgb(CARBON))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .px(px(12.0))
-                .py(px(8.0))
-                .bg(if is_after {
-                    rgb(VERMILION)
-                } else {
-                    rgb(CARBON)
-                })
-                .text_color(rgb(0xffffff))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .p(px(10.0))
-                .bg(rgb(KRAFT_2))
-                .flex()
-                .justify_center()
-                .child(img(image).w_full().max_h(px(460.0)).object_fit(ObjectFit::Contain)),
-        )
 }
 
 impl Render for RedaktaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(rgb(KRAFT))
-            .text_color(rgb(CARBON))
+            .bg(rgb(BG_VOID))
+            .text_color(rgb(TEXT_PRIMARY))
             .flex()
             .flex_col()
-            .child(self.render_command_bar(cx))
+            .overflow_hidden()
+            .child(self.render_toolbar(cx))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .child(self.render_instrument_rail(cx))
-                    .child(
-                        div()
-                            .id("desk-scroll")
-                            .flex_1()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .p(px(22.0))
-                            .child(match self.active_tab {
-                                ActiveTab::Pdf => self.render_pdf_desk(cx).into_any_element(),
-                                ActiveTab::Sandbox => {
-                                    self.render_sandbox_desk(cx).into_any_element()
-                                }
-                            }),
-                    ),
+                    .overflow_hidden()
+                    .when(self.active_tab == ActiveTab::Pdf, |el| {
+                        el.child(self.render_document_stage(cx))
+                            .child(self.render_inspector_rail(cx))
+                    })
+                    .when(self.active_tab == ActiveTab::Sandbox, |el| {
+                        el.child(self.render_sandbox_workspace(cx))
+                    }),
             )
+            .child(self.render_status_bar())
     }
 }
 
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
-        let bounds = Bounds::centered(None, size(px(1220.0), px(810.0)), cx);
-        cx.spawn(async move |cx| {
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Redakta by NusaTerra — Offline UU PDP Censor Instrument".into()),
-                    ..Default::default()
-                }),
+
+        let bounds = Bounds::centered(None, size(px(1240.0), px(820.0)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Redakta — Offline UU PDP Redactor (NusaTerra)".into()),
                 ..Default::default()
-            };
-            cx.open_window(options, |window, cx| {
-                let view = cx.new(|cx| RedaktaApp::new(window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .expect("failed to open Redakta GPUI window");
+            }),
+            ..Default::default()
+        };
+
+        cx.open_window(opts, |window, cx| {
+            let view = cx.new(|cx| RedaktaApp::new(window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
         })
-        .detach();
+        .expect("Failed to open Redakta GPUI window");
     });
 }

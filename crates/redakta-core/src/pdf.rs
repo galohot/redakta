@@ -12,7 +12,7 @@ use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut, text_size};
 use imageproc::rect::Rect;
 use pdfium_render::prelude::*;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -556,5 +556,358 @@ pub fn redact_pdf(
         entities: audit_entities,
         preview_before_b64,
         preview_after_b64,
+    })
+}
+
+/// Interactive review finding returned by `scan_pdf` before irreversible burn.
+#[derive(Debug, Clone)]
+pub struct ScannedFinding {
+    pub id: usize,
+    pub page: usize,
+    pub mode: String,
+    pub label: String,
+    pub score: f32,
+    pub text: String,
+    pub sha256_prefix: String,
+    pub rects: Vec<[i32; 4]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedPage {
+    pub page_num: usize,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub image: RgbImage,
+    pub used_ocr: bool,
+    pub findings: Vec<ScannedFinding>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedDocument {
+    pub input_pdf: PathBuf,
+    pub pages: Vec<ScannedPage>,
+    pub ocr_pages: Vec<usize>,
+    pub scan_elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewStyle {
+    Original,
+    ReviewOverlay,
+    Burned,
+}
+
+fn draw_review_overlay_on_image(
+    img: &mut RgbImage,
+    findings: &[ScannedFinding],
+    active_ids: &HashSet<usize>,
+) {
+    let img_w = img.width() as i32;
+    let img_h = img.height() as i32;
+    let font = FontRef::try_from_slice(LABEL_FONT_BYTES).ok();
+
+    for f in findings {
+        let is_active = active_ids.contains(&f.id);
+        let (tint, border, alpha): ([u8; 3], [u8; 3], f32) = if is_active {
+            ([239, 68, 68], [220, 38, 38], 0.24) // Razor crimson review highlight
+        } else {
+            ([148, 163, 184], [148, 163, 184], 0.12) // Muted excluded finding
+        };
+
+        for (idx, &[x0, y0, x1, y1]) in f.rects.iter().enumerate() {
+            let rx0 = x0.clamp(0, img_w - 1);
+            let ry0 = y0.clamp(0, img_h - 1);
+            let rx1 = x1.clamp(rx0 + 1, img_w);
+            let ry1 = y1.clamp(ry0 + 1, img_h);
+
+            // Alpha-blend highlight fill so underlying text stays readable during review
+            for y in ry0..ry1 {
+                for x in rx0..rx1 {
+                    let is_border = x < rx0 + 2 || x >= rx1 - 2 || y < ry0 + 2 || y >= ry1 - 2;
+                    let px = img.get_pixel_mut(x as u32, y as u32);
+                    if is_border {
+                        if is_active || ((x + y) / 4) % 2 == 0 {
+                            px.0 = border;
+                        }
+                    } else {
+                        for c in 0..3 {
+                            let orig = px.0[c] as f32;
+                            px.0[c] = (orig * (1.0 - alpha) + tint[c] as f32 * alpha).round() as u8;
+                        }
+                    }
+                }
+            }
+
+            // Draw compact floating entity tag above the first rect when active
+            if idx == 0 && is_active {
+                if let Some(ref font_ref) = font {
+                    let tag = format!(" {} ", f.label);
+                    let scale = PxScale::from(14.0);
+                    let (tw, th) = text_size(scale, font_ref, &tag);
+                    let badge_w = (tw + 6).min((img_w - rx0).max(1) as u32);
+                    let badge_h = th + 4;
+                    let by = (ry0 - badge_h as i32).max(0);
+                    draw_filled_rect_mut(
+                        img,
+                        Rect::at(rx0, by).of_size(badge_w, badge_h),
+                        Rgb(border),
+                    );
+                    draw_text_mut(
+                        img,
+                        Rgb([255, 255, 255]),
+                        rx0 + 3,
+                        by + 2,
+                        scale,
+                        font_ref,
+                        &tag,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Non-destructively scan a PDF (digital or scanned OCR) for interactive review before burning.
+pub fn scan_pdf(
+    engine: &mut RedaktaEngine,
+    pdfium: &Pdfium,
+    input_pdf: impl AsRef<Path>,
+    opts: &RedactOptions,
+) -> Result<ScannedDocument> {
+    let input_path = input_pdf.as_ref();
+    let t0 = Instant::now();
+
+    let doc = pdfium
+        .load_pdf_from_file(input_path, None)
+        .with_context(|| format!("Failed to open PDF {}", input_path.display()))?;
+
+    let n_pages = doc.pages().len() as usize;
+    let mut pages: Vec<ScannedPage> = Vec::with_capacity(n_pages);
+    let mut ocr_pages: Vec<usize> = Vec::new();
+    let mut next_id: usize = 0;
+
+    for p_idx in 0..n_pages {
+        let page = doc
+            .pages()
+            .get(p_idx as u16)
+            .with_context(|| format!("Failed to load page {}", p_idx + 1))?;
+        let page_w = page.width().value;
+        let page_h = page.height().value;
+
+        let target_w = ((page_w / 72.0) * opts.dpi as f32).round().max(100.0) as i32;
+        let render_cfg = PdfRenderConfig::new()
+            .set_target_width(target_w)
+            .render_form_data(true)
+            .render_annotations(true);
+
+        let rendered: DynamicImage = page
+            .render_with_config(&render_cfg)
+            .context("Failed to rasterize PDF page")?
+            .as_image();
+        let rgb_img = rendered.to_rgb8();
+        let img_w = rgb_img.width();
+        let img_h = rgb_img.height();
+
+        let (digital_text, digital_boxes) = extract_digital_page_text(&page)?;
+        let use_ocr = match opts.ocr_mode {
+            OcrMode::Always => true,
+            OcrMode::Never => false,
+            OcrMode::Auto => digital_text.trim().chars().count() < 25,
+        };
+
+        let mut findings: Vec<ScannedFinding> = Vec::new();
+
+        if use_ocr {
+            ocr_pages.push(p_idx + 1);
+            let tessdata = opts.tessdata_dir.as_deref().map(Path::new);
+            let (ocr_text, ocr_words) = run_tesseract_tsv(
+                &rendered,
+                "ind+eng",
+                6,
+                opts.tesseract_bin.as_deref(),
+                tessdata,
+            )?;
+            let spans: Vec<DetectedSpan> = engine.predict_text(&ocr_text)?;
+            for sp in spans {
+                if sp.score < opts.min_score || !opts.label_enabled(&sp.label) {
+                    continue;
+                }
+                let rects = span_to_ocr_pixel_boxes(sp.start, sp.end, &ocr_words, 4);
+                if rects.is_empty() {
+                    continue;
+                }
+                let id = next_id;
+                next_id += 1;
+                findings.push(ScannedFinding {
+                    id,
+                    page: p_idx + 1,
+                    mode: "ocr_pixel_burn".to_string(),
+                    label: sp.label,
+                    score: sp.score,
+                    sha256_prefix: sha256_prefix_12(&sp.text),
+                    text: sp.text,
+                    rects,
+                });
+            }
+        } else {
+            let spans: Vec<DetectedSpan> = engine.predict_text(&digital_text)?;
+            for sp in spans {
+                if sp.score < opts.min_score || !opts.label_enabled(&sp.label) {
+                    continue;
+                }
+                let rects = digital_span_to_pixel_boxes(
+                    sp.start,
+                    sp.end,
+                    &digital_boxes,
+                    page_w,
+                    page_h,
+                    img_w,
+                    img_h,
+                    4,
+                );
+                if rects.is_empty() {
+                    continue;
+                }
+                let id = next_id;
+                next_id += 1;
+                findings.push(ScannedFinding {
+                    id,
+                    page: p_idx + 1,
+                    mode: "forensic_pixel_burn".to_string(),
+                    label: sp.label,
+                    score: sp.score,
+                    sha256_prefix: sha256_prefix_12(&sp.text),
+                    text: sp.text,
+                    rects,
+                });
+            }
+        }
+
+        pages.push(ScannedPage {
+            page_num: p_idx + 1,
+            width_pt: page_w,
+            height_pt: page_h,
+            image: rgb_img,
+            used_ocr: use_ocr,
+            findings,
+        });
+    }
+
+    let scan_elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok(ScannedDocument {
+        input_pdf: input_path.to_path_buf(),
+        pages,
+        ocr_pages,
+        scan_elapsed_ms: (scan_elapsed_ms * 100.0).round() / 100.0,
+    })
+}
+
+/// Render a single scanned page as PNG bytes for the desktop viewport in Original, ReviewOverlay, or Burned style.
+pub fn render_page_preview_png(
+    page: &ScannedPage,
+    active_ids: &HashSet<usize>,
+    style: PreviewStyle,
+    max_width: u32,
+) -> Result<Vec<u8>> {
+    let mut canvas = page.image.clone();
+    match style {
+        PreviewStyle::Original => {}
+        PreviewStyle::ReviewOverlay => {
+            draw_review_overlay_on_image(&mut canvas, &page.findings, active_ids);
+        }
+        PreviewStyle::Burned => {
+            let labeled_rects: Vec<(String, Vec<[i32; 4]>)> = page
+                .findings
+                .iter()
+                .filter(|f| active_ids.contains(&f.id))
+                .map(|f| (f.label.clone(), f.rects.clone()))
+                .collect();
+            burn_rects_on_image(&mut canvas, &labeled_rects);
+        }
+    }
+
+    let dyn_img = DynamicImage::ImageRgb8(canvas);
+    let resized = if page.image.width() > max_width {
+        let new_h = ((page.image.height() as f64) * (max_width as f64 / page.image.width() as f64))
+            .round() as u32;
+        dyn_img.resize(max_width, new_h.max(1), image::imageops::FilterType::Triangle)
+    } else {
+        dyn_img
+    };
+    let mut png_bytes = Vec::new();
+    resized.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)?;
+    Ok(png_bytes)
+}
+
+/// Permanently burn only the approved `active_ids` findings from a `ScannedDocument` to a clean zero-text PDF.
+pub fn burn_scanned_pdf(
+    scanned: &ScannedDocument,
+    active_ids: &HashSet<usize>,
+    output_pdf: impl AsRef<Path>,
+    include_raw_in_audit: bool,
+) -> Result<RedactReport> {
+    let output_path = output_pdf.as_ref();
+    let t0 = Instant::now();
+    let n_pages = scanned.pages.len();
+    let mut out_pages: Vec<PdfJpegPage> = Vec::with_capacity(n_pages);
+    let mut audit_entities: Vec<AuditEntity> = Vec::new();
+    let mut counts_by_label: BTreeMap<String, usize> = BTreeMap::new();
+
+    for page in &scanned.pages {
+        let mut burned = page.image.clone();
+        let mut labeled_rects: Vec<(String, Vec<[i32; 4]>)> = Vec::new();
+
+        for f in &page.findings {
+            if !active_ids.contains(&f.id) {
+                continue;
+            }
+            *counts_by_label.entry(f.label.clone()).or_insert(0) += 1;
+            audit_entities.push(AuditEntity {
+                page: f.page,
+                mode: f.mode.clone(),
+                label: f.label.clone(),
+                score: f.score,
+                char_len: f.text.chars().count(),
+                sha256_prefix: f.sha256_prefix.clone(),
+                n_rects: f.rects.len(),
+                text: if include_raw_in_audit {
+                    Some(f.text.clone())
+                } else {
+                    None
+                },
+            });
+            labeled_rects.push((f.label.clone(), f.rects.clone()));
+        }
+
+        burn_rects_on_image(&mut burned, &labeled_rects);
+        let jpeg = encode_jpeg(&burned, 92)?;
+        out_pages.push(PdfJpegPage {
+            width_pt: page.width_pt,
+            height_pt: page.height_pt,
+            img_w: burned.width(),
+            img_h: burned.height(),
+            jpeg,
+        });
+    }
+
+    write_clean_jpeg_pdf(output_path, &out_pages)?;
+
+    let burn_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = scanned.scan_elapsed_ms + burn_ms;
+    Ok(RedactReport {
+        tool: "redakta-rust-onnx-int8".to_string(),
+        model: "nusaterra/redakta-pdp-278m (INT8 ONNX)".to_string(),
+        regulation: "UU No. 27 Tahun 2022 (UU PDP)".to_string(),
+        input_pdf: scanned.input_pdf.display().to_string(),
+        output_pdf: output_path.display().to_string(),
+        pages: n_pages,
+        ocr_pages: scanned.ocr_pages.clone(),
+        total_redactions: audit_entities.len(),
+        counts_by_label,
+        elapsed_ms: (total_ms * 100.0).round() / 100.0,
+        ms_per_page: ((total_ms / n_pages.max(1) as f64) * 100.0).round() / 100.0,
+        entities: audit_entities,
+        preview_before_b64: None,
+        preview_after_b64: None,
     })
 }
