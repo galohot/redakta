@@ -372,8 +372,20 @@ pub fn is_image_path(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("png" | "jpg" | "jpeg")
+        Some("png" | "jpg" | "jpeg" | "webp")
     )
+}
+
+/// Detect whether a file path is a supported PDF or image input for Redakta Workbench.
+pub fn is_supported_document_path(path: &Path) -> bool {
+    is_image_path(path)
+        || matches!(
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("pdf")
+        )
 }
 
 #[cfg(test)]
@@ -384,7 +396,11 @@ mod tests {
     fn test_image_extension_detection() {
         assert!(is_image_path(Path::new("ktp_whatsapp.JPG")));
         assert!(is_image_path(Path::new("/tmp/scan.png")));
+        assert!(is_image_path(Path::new("/tmp/wa_ktp.webp")));
         assert!(!is_image_path(Path::new("surat_kuasa.pdf")));
+        assert!(is_supported_document_path(Path::new("surat_kuasa.pdf")));
+        assert!(is_supported_document_path(Path::new("photo.WEBP")));
+        assert!(!is_supported_document_path(Path::new("notes.txt")));
     }
 
     #[test]

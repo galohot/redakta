@@ -2,7 +2,7 @@
 
 mod models;
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::Root;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -13,11 +13,17 @@ use redakta_core::pdf::{
     bind_pdfium, burn_scanned_pdf, has_pdfium_library, render_page_preview_png, scan_pdf,
     scan_pdf_with_vision, PreviewStyle, ScannedDocument,
 };
+use redakta_core::profile::{
+    default_profiles_path, discover_batch_files, ProfileStore, RedactionProfile,
+};
 use redakta_core::vision::{
     burn_scanned_image, is_image_path, scan_image_with_vision, RedaktaVisionEngine,
 };
-use redakta_core::{DetectedSpan, OcrMode, RedactOptions, RedactReport, ENTITY_LABELS};
-use std::collections::{BTreeSet, HashSet};
+use redakta_core::{
+    BatchAuditReport, BatchFileAuditEntry, DetectedSpan, OcrMode, RedactOptions, RedactReport,
+    ENTITY_LABELS,
+};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -70,7 +76,19 @@ Jakarta, 20 Agustus 2014.";
 enum ActiveTab {
     Pdf,
     Sandbox,
+    Profiles,
     Models,
+}
+
+#[derive(Clone)]
+struct BatchItem {
+    path: PathBuf,
+    is_image: bool,
+    scanned_doc: Option<Arc<ScannedDocument>>,
+    active_finding_ids: HashSet<usize>,
+    burn_report: Option<RedactReport>,
+    error: Option<String>,
+    scanning: bool,
 }
 
 #[derive(Clone)]
@@ -184,6 +202,22 @@ struct RedaktaApp {
     min_score: f32,
     ocr_mode: OcrMode,
     enabled_labels: BTreeSet<String>,
+    output_suffix: String,
+    auto_save_audit: bool,
+
+    // Saved Redaction Profiles (persisted to local JSON)
+    profile_store: ProfileStore,
+    profile_name_input: Entity<InputState>,
+    profile_suffix_input: Entity<InputState>,
+    profile_notice: Option<String>,
+    profile_error: Option<String>,
+
+    // Batch Queue state (mixed PDFs + PNG/JPG/WEBP)
+    batch_items: Vec<BatchItem>,
+    selected_batch_idx: Option<usize>,
+    batch_running: bool,
+    batch_progress_label: Option<String>,
+    batch_report_notice: Option<String>,
 
     // PDF Workbench state (Scan -> Review -> Burn)
     selected_pdf: Option<PathBuf>,
@@ -229,8 +263,17 @@ impl RedaktaApp {
             st
         });
 
-        let enabled_labels: BTreeSet<String> =
-            ENTITY_LABELS.iter().map(|s| (*s).to_string()).collect();
+        let profile_store = ProfileStore::load_default();
+        let active_prof = profile_store.active().clone();
+        let enabled_labels = active_prof.enabled_label_set();
+        let initial_suffix = active_prof.sanitized_suffix();
+
+        let profile_name_input = cx.new(|cx| InputState::new(window, cx));
+        let profile_suffix_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx);
+            st.set_value(&initial_suffix, window, cx);
+            st
+        });
 
         let has_initial_text_model = paths.model_dir.join("model_int8.onnx").exists();
         let initial_tab = if has_initial_text_model {
@@ -320,9 +363,21 @@ impl RedaktaApp {
             tesseract_ready,
             tesseract_bin,
             active_tab: initial_tab,
-            min_score: 0.50,
-            ocr_mode: OcrMode::Auto,
+            min_score: active_prof.min_score,
+            ocr_mode: active_prof.ocr_mode,
             enabled_labels,
+            output_suffix: initial_suffix,
+            auto_save_audit: active_prof.auto_save_audit,
+            profile_store,
+            profile_name_input,
+            profile_suffix_input,
+            profile_notice: None,
+            profile_error: None,
+            batch_items: Vec::new(),
+            selected_batch_idx: None,
+            batch_running: false,
+            batch_progress_label: None,
+            batch_report_notice: None,
             selected_pdf: None,
             scanned_doc: None,
             active_finding_ids: HashSet::new(),
@@ -557,31 +612,745 @@ impl RedaktaApp {
         cx.notify();
     }
 
-    fn pick_pdf(&mut self, cx: &mut Context<Self>) {
+    fn current_profile_snapshot(&self, id: String, name: String, description: String) -> RedactionProfile {
+        RedactionProfile {
+            id,
+            name,
+            description,
+            builtin: false,
+            min_score: self.min_score,
+            ocr_mode: self.ocr_mode,
+            enabled_labels: self.enabled_labels.iter().cloned().collect(),
+            output_suffix: self.output_suffix.clone(),
+            auto_save_audit: self.auto_save_audit,
+        }
+    }
+
+    fn is_profile_modified(&self) -> bool {
+        let active = self.profile_store.active();
+        let active_labels = active.enabled_label_set();
+        (self.min_score - active.min_score).abs() > 0.005
+            || self.ocr_mode != active.ocr_mode
+            || self.enabled_labels != active_labels
+            || self.output_suffix != active.sanitized_suffix()
+            || self.auto_save_audit != active.auto_save_audit
+    }
+
+    fn apply_profile(&mut self, profile_id: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some(prof) = self.profile_store.find_by_id(profile_id).cloned() else {
+            return;
+        };
+        let threshold_or_ocr_changed =
+            (self.min_score - prof.min_score).abs() > 0.005 || self.ocr_mode != prof.ocr_mode;
+
+        self.profile_store.active_profile_id = prof.id.clone();
+        self.min_score = prof.min_score;
+        self.ocr_mode = prof.ocr_mode;
+        self.enabled_labels = prof.enabled_label_set();
+        self.output_suffix = prof.sanitized_suffix();
+        self.auto_save_audit = prof.auto_save_audit;
+        self.profile_error = None;
+        self.profile_notice = Some(format!("Applied profile \"{}\".", prof.name));
+
+        if let Some(win) = window {
+            let suffix_val = self.output_suffix.clone();
+            self.profile_suffix_input.update(cx, |st, cx| {
+                st.set_value(&suffix_val, win, cx);
+            });
+        }
+
+        let _ = self.profile_store.save_default();
+
+        if let Some(scanned) = self.scanned_doc.clone() {
+            if threshold_or_ocr_changed {
+                self.needs_rescan = true;
+                cx.notify();
+            } else {
+                self.active_finding_ids = scanned
+                    .pages
+                    .iter()
+                    .flat_map(|p| {
+                        p.findings
+                            .iter()
+                            .filter(|f| self.enabled_labels.contains(&f.label))
+                            .map(|f| f.id)
+                    })
+                    .collect();
+                self.sync_active_to_batch_item();
+                self.burn_report = None;
+                self.refresh_current_preview(cx);
+            }
+        } else {
+            if !self.batch_items.is_empty() && threshold_or_ocr_changed {
+                self.needs_rescan = true;
+            }
+            cx.notify();
+        }
+    }
+
+    fn save_current_as_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_name = self.profile_name_input.read(cx).value().to_string();
+        let raw_suffix = self.profile_suffix_input.read(cx).value().to_string();
+        let name = raw_name.trim().to_string();
+        if name.is_empty() {
+            self.profile_error = Some("Enter a profile name before saving (e.g. \"Pengadaan Publik\").".to_string());
+            self.profile_notice = None;
+            cx.notify();
+            return;
+        }
+        let cleaned_suffix: String = raw_suffix
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .collect();
+        self.output_suffix = if cleaned_suffix.is_empty() {
+            "_REDACTED".to_string()
+        } else {
+            cleaned_suffix
+        };
+
+        let desc = format!(
+            "Custom profile · {:.2} threshold · {:?} pipeline · {}/11 classes · suffix {}",
+            self.min_score,
+            self.ocr_mode,
+            self.enabled_labels.len(),
+            self.output_suffix
+        );
+        let prof = self.current_profile_snapshot(String::new(), name.clone(), desc);
+        match self.profile_store.upsert_custom(prof) {
+            Ok(_id) => {
+                if let Err(e) = self.profile_store.save_default() {
+                    self.profile_error = Some(format!("Saved in memory, failed to persist: {}", e));
+                } else {
+                    self.profile_error = None;
+                    self.profile_notice = Some(format!(
+                        "Saved profile \"{}\" to {}",
+                        name,
+                        default_profiles_path().display()
+                    ));
+                    self.profile_name_input.update(cx, |st, cx| {
+                        st.set_value("", window, cx);
+                    });
+                }
+            }
+            Err(e) => {
+                self.profile_error = Some(e.to_string());
+                self.profile_notice = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn delete_custom_profile(&mut self, profile_id: &str, cx: &mut Context<Self>) {
+        match self.profile_store.delete_custom(profile_id) {
+            Ok(()) => {
+                let _ = self.profile_store.save_default();
+                let next_id = self.profile_store.active().id.clone();
+                self.apply_profile(&next_id, None, cx);
+                self.profile_notice = Some("Custom profile deleted.".to_string());
+                self.profile_error = None;
+            }
+            Err(e) => {
+                self.profile_error = Some(e.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    fn export_profile_dialog(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        let store_clone = self.profile_store.clone();
+        let default_name = format!("{}.nusaterra-profile.json", profile_id);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let save_path = rfd::FileDialog::new()
+                        .set_title("Export NusaTerra Redaction Profile")
+                        .set_file_name(&default_name)
+                        .add_filter("NusaTerra Profile JSON", &["json"])
+                        .save_file();
+                    if let Some(p) = save_path {
+                        store_clone
+                            .export_profile(&profile_id, &p)
+                            .map_err(|e| e.to_string())?;
+                        Ok(Some(p.display().to_string()))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Some(p)) => {
+                        app.profile_notice = Some(format!("Exported profile JSON to {}", p));
+                        app.profile_error = None;
+                    }
+                    Ok(None) => {}
+                    Err(e) => app.profile_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_profile_dialog(&mut self, cx: &mut Context<Self>) {
+        let mut store_clone = self.profile_store.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let picked = rfd::FileDialog::new()
+                        .set_title("Import NusaTerra Redaction Profile JSON")
+                        .add_filter("NusaTerra Profile JSON", &["json"])
+                        .pick_file();
+                    if let Some(p) = picked {
+                        let id = store_clone
+                            .import_profile_file(&p)
+                            .map_err(|e| e.to_string())?;
+                        store_clone.save_default().map_err(|e| e.to_string())?;
+                        Ok(Some((store_clone, id)))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Some((new_store, id))) => {
+                        app.profile_store = new_store;
+                        app.apply_profile(&id, None, cx);
+                        app.profile_notice = Some(format!("Imported and activated profile \"{}\".", id));
+                        app.profile_error = None;
+                    }
+                    Ok(None) => {}
+                    Err(e) => app.profile_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sync_active_to_batch_item(&mut self) {
+        if let Some(idx) = self.selected_batch_idx {
+            if let Some(item) = self.batch_items.get_mut(idx) {
+                item.active_finding_ids = self.active_finding_ids.clone();
+                if self.scanned_doc.is_some() {
+                    item.scanned_doc = self.scanned_doc.clone();
+                }
+                item.burn_report = self.burn_report.clone();
+            }
+        }
+    }
+
+    fn select_batch_item(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.sync_active_to_batch_item();
+        let Some(item) = self.batch_items.get(idx).cloned() else {
+            return;
+        };
+        self.selected_batch_idx = Some(idx);
+        self.selected_pdf = Some(item.path.clone());
+        self.scanned_doc = item.scanned_doc.clone();
+        self.active_finding_ids = item.active_finding_ids.clone();
+        self.burn_report = item.burn_report.clone();
+        self.pdf_error = item.error.clone();
+        self.current_page = 0;
+        self.preview_style = if item.burn_report.is_some() {
+            PreviewStyle::Burned
+        } else {
+            PreviewStyle::ReviewOverlay
+        };
+        if self.scanned_doc.is_some() {
+            self.refresh_current_preview(cx);
+        } else {
+            self.page_preview = None;
+            cx.notify();
+        }
+    }
+
+    fn clear_batch_queue(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
+        self.batch_items.clear();
+        self.selected_batch_idx = None;
+        self.batch_progress_label = None;
+        self.batch_report_notice = None;
+        self.selected_pdf = None;
+        self.scanned_doc = None;
+        self.active_finding_ids.clear();
+        self.page_preview = None;
+        self.burn_report = None;
+        self.pdf_error = None;
+        self.needs_rescan = false;
+        cx.notify();
+    }
+
+    fn enqueue_paths(&mut self, paths: Vec<PathBuf>, append: bool, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.active_tab = ActiveTab::Pdf;
+        self.pdf_error = None;
+        self.batch_report_notice = None;
+        self.audit_saved_notice = None;
+
+        // Single-file fast path when not appending to an existing batch
+        if !append && paths.len() == 1 && self.batch_items.is_empty() {
+            let path = paths.into_iter().next().unwrap();
+            let is_img = is_image_path(&path);
+            self.selected_pdf = Some(path);
+            self.burn_report = None;
+            if is_img {
+                self.ocr_mode = OcrMode::Vision;
+            }
+            self.run_pdf_scan(cx);
+            return;
+        }
+
+        if !append {
+            self.batch_items.clear();
+            self.selected_batch_idx = None;
+            self.scanned_doc = None;
+            self.page_preview = None;
+            self.burn_report = None;
+        } else if self.batch_items.is_empty() {
+            // Promote currently open single file into item 0 before appending new ones
+            if let Some(cur_path) = self.selected_pdf.clone() {
+                self.batch_items.push(BatchItem {
+                    is_image: is_image_path(&cur_path),
+                    path: cur_path,
+                    scanned_doc: self.scanned_doc.clone(),
+                    active_finding_ids: self.active_finding_ids.clone(),
+                    burn_report: self.burn_report.clone(),
+                    error: self.pdf_error.clone(),
+                    scanning: false,
+                });
+                self.selected_batch_idx = Some(0);
+            }
+        }
+
+        let existing: HashSet<PathBuf> = self.batch_items.iter().map(|b| b.path.clone()).collect();
+        for p in paths {
+            if !existing.contains(&p) {
+                self.batch_items.push(BatchItem {
+                    is_image: is_image_path(&p),
+                    path: p,
+                    scanned_doc: None,
+                    active_finding_ids: HashSet::new(),
+                    burn_report: None,
+                    error: None,
+                    scanning: false,
+                });
+            }
+        }
+
+        if self.selected_batch_idx.is_none() && !self.batch_items.is_empty() {
+            self.select_batch_item(0, cx);
+        }
+        self.run_batch_scan(cx);
+    }
+
+    fn pick_pdf(&mut self, append: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let picked = cx
                 .background_executor()
                 .spawn(async {
                     rfd::FileDialog::new()
-                        .add_filter("PDF & Photos (KTP/KK/Scan)", &["pdf", "png", "jpg", "jpeg"])
-                        .pick_file()
+                        .set_title("Open PDFs or Photos (multi-select for Batch)")
+                        .add_filter(
+                            "PDF & Photos (KTP/KK/Scan)",
+                            &["pdf", "png", "jpg", "jpeg", "webp"],
+                        )
+                        .pick_files()
                 })
                 .await;
 
-            if let Some(path) = picked {
+            if let Some(paths) = picked {
                 let _ = this.update(cx, |app, cx| {
-                    let is_img = is_image_path(&path);
-                    app.selected_pdf = Some(path);
-                    app.pdf_error = None;
-                    app.burn_report = None;
-                    app.audit_saved_notice = None;
-                    app.active_tab = ActiveTab::Pdf;
-                    if is_img {
-                        app.ocr_mode = OcrMode::Vision;
-                    }
-                    app.run_pdf_scan(cx);
+                    app.enqueue_paths(paths, append, cx);
                 });
             }
+        })
+        .detach();
+    }
+
+    fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async {
+                    let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Select Folder of PDFs & Photos to Batch Redact")
+                        .pick_folder()
+                    else {
+                        return Ok(None);
+                    };
+                    let files = discover_batch_files(&folder).map_err(|e| e.to_string())?;
+                    Ok::<Option<(PathBuf, Vec<PathBuf>)>, String>(Some((folder, files)))
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(Some((folder, files))) => {
+                    if files.is_empty() {
+                        app.pdf_error = Some(format!(
+                            "No supported PDF/PNG/JPG/WEBP files found in {}",
+                            folder.display()
+                        ));
+                        cx.notify();
+                    } else {
+                        app.enqueue_paths(files, false, cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    app.pdf_error = Some(e);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_batch_scan(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running || self.batch_items.is_empty() {
+            return;
+        }
+        let pending_indices: Vec<(usize, PathBuf)> = self
+            .batch_items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.needs_rescan || item.scanned_doc.is_none())
+            .map(|(i, item)| (i, item.path.clone()))
+            .collect();
+
+        if pending_indices.is_empty() {
+            return;
+        }
+
+        let total = pending_indices.len();
+        self.batch_running = true;
+        self.needs_rescan = false;
+        self.batch_report_notice = None;
+        self.pdf_error = None;
+        self.batch_progress_label = Some(format!("Scanning batch 0 / {}...", total));
+        cx.notify();
+
+        let engine_arc = Arc::clone(&self.engine);
+        let vision_arc = Arc::clone(&self.vision_engine);
+        let pdfium_dir = self.paths.pdfium_dir.clone();
+        let min_score = self.min_score;
+        let ocr_mode = self.ocr_mode;
+        let enabled_labels: Vec<String> = self.enabled_labels.iter().cloned().collect();
+        let tesseract_bin = self.tesseract_bin.clone();
+        let tessdata_dir = self
+            .paths
+            .tessdata_dir
+            .as_ref()
+            .map(|p| p.display().to_string());
+        let engine_ready = self.engine_ready;
+        let vision_ready = self.vision_ready;
+
+        cx.spawn(async move |this, cx| {
+            for (step, (idx, input_path)) in pending_indices.into_iter().enumerate() {
+                let fname = input_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(it) = app.batch_items.get_mut(idx) {
+                        it.scanning = true;
+                        it.error = None;
+                        it.burn_report = None;
+                    }
+                    app.batch_progress_label =
+                        Some(format!("Scanning {}/{} · {}", step + 1, total, fname));
+                    cx.notify();
+                });
+
+                let use_vision = is_image_path(&input_path) || ocr_mode == OcrMode::Vision;
+                let opts = RedactOptions {
+                    min_score: if use_vision {
+                        (min_score - 0.15).clamp(0.25, 0.85)
+                    } else {
+                        min_score
+                    },
+                    ocr_mode,
+                    dpi: 250,
+                    include_raw_in_audit: false,
+                    enabled_labels: if use_vision {
+                        Vec::new()
+                    } else {
+                        enabled_labels.clone()
+                    },
+                    tesseract_bin: tesseract_bin.clone(),
+                    tessdata_dir: tessdata_dir.clone(),
+                    include_preview: false,
+                };
+
+                let eng_c = Arc::clone(&engine_arc);
+                let vis_c = Arc::clone(&vision_arc);
+                let pdf_c = pdfium_dir.clone();
+                let path_c = input_path.clone();
+
+                let res: Result<ScannedDocument, String> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if use_vision && !vision_ready {
+                            return Err("Redakta Vision (9.4M) not installed — open Models tab to download (36.4 MB).".to_string());
+                        }
+                        if !use_vision && !engine_ready {
+                            return Err("Redakta Text (278M) not installed — open Models tab to download (282 MB).".to_string());
+                        }
+                        if is_image_path(&path_c) {
+                            let mut vg = vis_c.lock().unwrap();
+                            let veng = vg
+                                .as_mut()
+                                .ok_or_else(|| "Vision model is still loading.".to_string())?;
+                            scan_image_with_vision(veng, &path_c, &opts).map_err(|e| e.to_string())
+                        } else if opts.ocr_mode == OcrMode::Vision {
+                            let pdfium = bind_pdfium(pdf_c.as_deref()).map_err(|e| e.to_string())?;
+                            let mut vg = vis_c.lock().unwrap();
+                            let veng = vg
+                                .as_mut()
+                                .ok_or_else(|| "Vision model is still loading.".to_string())?;
+                            scan_pdf_with_vision(veng, &pdfium, &path_c, &opts)
+                                .map_err(|e| e.to_string())
+                        } else {
+                            let pdfium = bind_pdfium(pdf_c.as_deref()).map_err(|e| e.to_string())?;
+                            let mut eg = eng_c.lock().unwrap();
+                            let eng = eg
+                                .as_mut()
+                                .ok_or_else(|| "Text model is still loading.".to_string())?;
+                            scan_pdf(eng, &pdfium, &path_c, &opts).map_err(|e| e.to_string())
+                        }
+                    })
+                    .await;
+
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(it) = app.batch_items.get_mut(idx) {
+                        it.scanning = false;
+                        match res {
+                            Ok(scanned) => {
+                                let all_ids: HashSet<usize> = scanned
+                                    .pages
+                                    .iter()
+                                    .flat_map(|p| p.findings.iter().map(|f| f.id))
+                                    .collect();
+                                it.active_finding_ids = all_ids;
+                                it.scanned_doc = Some(Arc::new(scanned));
+                                it.error = None;
+                            }
+                            Err(e) => {
+                                it.error = Some(e);
+                            }
+                        }
+                    }
+                    if app.selected_batch_idx == Some(idx) {
+                        app.select_batch_item(idx, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+            }
+
+            let _ = this.update(cx, |app, cx| {
+                app.batch_running = false;
+                app.batch_progress_label = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_batch_burn_all(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running || self.batch_items.is_empty() {
+            return;
+        }
+        self.sync_active_to_batch_item();
+
+        let ready_jobs: Vec<(usize, PathBuf, Arc<ScannedDocument>, HashSet<usize>)> = self
+            .batch_items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| {
+                it.scanned_doc
+                    .clone()
+                    .map(|doc| (i, it.path.clone(), doc, it.active_finding_ids.clone()))
+            })
+            .collect();
+
+        if ready_jobs.is_empty() {
+            self.pdf_error = Some("No scanned batch files ready to burn yet.".to_string());
+            cx.notify();
+            return;
+        }
+
+        let active_profile = self.current_profile_snapshot(
+            self.profile_store.active().id.clone(),
+            self.profile_store.active().name.clone(),
+            String::new(),
+        );
+        let auto_audit = self.auto_save_audit;
+
+        cx.spawn(async move |this, cx| {
+            let out_dir = cx
+                .background_executor()
+                .spawn(async {
+                    rfd::FileDialog::new()
+                        .set_title("Choose Output Folder for Batch Redacted Files & Audit JSON")
+                        .pick_folder()
+                })
+                .await;
+
+            let Some(dest_dir) = out_dir else {
+                return;
+            };
+
+            let total = ready_jobs.len();
+            let _ = this.update(cx, |app, cx| {
+                app.batch_running = true;
+                app.batch_report_notice = None;
+                app.pdf_error = None;
+                app.batch_progress_label = Some(format!("Burning batch 0 / {}...", total));
+                cx.notify();
+            });
+
+            let t0 = std::time::Instant::now();
+            let mut entries: Vec<BatchFileAuditEntry> = Vec::with_capacity(total);
+            let mut totals_by_label: BTreeMap<String, usize> = BTreeMap::new();
+            let mut total_redactions = 0usize;
+            let mut succeeded = 0usize;
+            let mut failed = 0usize;
+
+            for (step, (idx, input_path, scanned, active_ids)) in ready_jobs.into_iter().enumerate() {
+                let fname = input_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let _ = this.update(cx, |app, cx| {
+                    app.batch_progress_label =
+                        Some(format!("Burning {}/{} · {}", step + 1, total, fname));
+                    cx.notify();
+                });
+
+                let out_path = active_profile.output_path_for(&input_path, Some(&dest_dir));
+                let is_img = is_image_path(&input_path);
+                let out_c = out_path.clone();
+
+                let res: Result<RedactReport, String> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let rep = if is_img {
+                            burn_scanned_image(&scanned, &active_ids, &out_c)
+                                .map_err(|e| e.to_string())?
+                        } else {
+                            burn_scanned_pdf(&scanned, &active_ids, &out_c, false)
+                                .map_err(|e| e.to_string())?
+                        };
+                        if auto_audit {
+                            let stem = out_c
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("redakta");
+                            let audit_p = out_c
+                                .parent()
+                                .unwrap_or_else(|| Path::new("."))
+                                .join(format!("{}_audit.json", stem));
+                            if let Ok(js) = serde_json::to_string_pretty(&rep) {
+                                let _ = std::fs::write(&audit_p, js);
+                            }
+                        }
+                        Ok(rep)
+                    })
+                    .await;
+
+                match res {
+                    Ok(report) => {
+                        succeeded += 1;
+                        total_redactions += report.total_redactions;
+                        for (k, v) in &report.counts_by_label {
+                            *totals_by_label.entry(k.clone()).or_insert(0) += v;
+                        }
+                        entries.push(BatchFileAuditEntry {
+                            input: input_path.display().to_string(),
+                            output: Some(out_path.display().to_string()),
+                            status: "ok".to_string(),
+                            total_redactions: report.total_redactions,
+                            report: Some(report.clone()),
+                            error: None,
+                        });
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(it) = app.batch_items.get_mut(idx) {
+                                it.burn_report = Some(report);
+                                it.error = None;
+                            }
+                            if app.selected_batch_idx == Some(idx) {
+                                app.select_batch_item(idx, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        entries.push(BatchFileAuditEntry {
+                            input: input_path.display().to_string(),
+                            output: None,
+                            status: "error".to_string(),
+                            total_redactions: 0,
+                            report: None,
+                            error: Some(e.clone()),
+                        });
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(it) = app.batch_items.get_mut(idx) {
+                                it.error = Some(e);
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+
+            let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+            let manifest = BatchAuditReport {
+                tool: "nusaterra-workbench-batch".to_string(),
+                regulation: "UU No. 27 Tahun 2022 (UU PDP)".to_string(),
+                profile_id: active_profile.id.clone(),
+                profile_name: active_profile.name.clone(),
+                output_dir: dest_dir.display().to_string(),
+                total_files: total,
+                succeeded_files: succeeded,
+                failed_files: failed,
+                total_redactions,
+                counts_by_label: totals_by_label,
+                elapsed_ms,
+                files: entries,
+            };
+            let manifest_path = dest_dir.join("batch_audit.json");
+            let manifest_ok = serde_json::to_string_pretty(&manifest)
+                .ok()
+                .and_then(|js| std::fs::write(&manifest_path, js).ok())
+                .is_some();
+
+            let _ = this.update(cx, |app, cx| {
+                app.batch_running = false;
+                app.batch_progress_label = None;
+                app.batch_report_notice = Some(format!(
+                    "Batch burned {}/{} files ({} redactions in {:.0} ms) -> {}{}",
+                    succeeded,
+                    total,
+                    total_redactions,
+                    elapsed_ms,
+                    dest_dir.display(),
+                    if manifest_ok { " · batch_audit.json saved" } else { "" }
+                ));
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -775,17 +1544,14 @@ impl RedaktaApp {
         }
 
         let input_path = scanned.input_pdf.clone();
-        let stem = input_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("document");
-        let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
         let is_img = is_image_path(&input_path);
-        let output_path = if is_img {
-            parent.join(format!("{}_REDACTED.png", stem))
-        } else {
-            parent.join(format!("{}_REDACTED.pdf", stem))
-        };
+        let active_prof = self.current_profile_snapshot(
+            self.profile_store.active().id.clone(),
+            self.profile_store.active().name.clone(),
+            String::new(),
+        );
+        let output_path = active_prof.output_path_for(&input_path, None);
+        let auto_audit = self.auto_save_audit;
 
         let active_ids = self.active_finding_ids.clone();
         let page_idx = self
@@ -798,7 +1564,7 @@ impl RedaktaApp {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let res: Result<(RedactReport, Vec<u8>), String> = cx
+            let res: Result<(RedactReport, Vec<u8>, Option<String>), String> = cx
                 .background_executor()
                 .spawn(async move {
                     let report = if is_img {
@@ -808,21 +1574,43 @@ impl RedaktaApp {
                         burn_scanned_pdf(&scanned, &active_ids, &output_path, false)
                             .map_err(|e| e.to_string())?
                     };
+                    let auto_saved = if auto_audit {
+                        let stem = output_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("redakta");
+                        let audit_p = output_path
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(format!("{}_audit.json", stem));
+                        if let Ok(js) = serde_json::to_string_pretty(&report) {
+                            if std::fs::write(&audit_p, js).is_ok() {
+                                Some(format!("Auto-saved audit: {}", audit_p.display()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let burned_png = if let Some(page) = scanned.pages.get(page_idx) {
                         render_page_preview_png(page, &active_ids, PreviewStyle::Burned, 1100)
                             .map_err(|e| e.to_string())?
                     } else {
                         Vec::new()
                     };
-                    Ok((report, burned_png))
+                    Ok((report, burned_png, auto_saved))
                 })
                 .await;
 
             let _ = this.update(cx, |app, cx| {
                 app.pdf_burning = false;
                 match res {
-                    Ok((report, burned_png)) => {
+                    Ok((report, burned_png, auto_saved)) => {
                         app.burn_report = Some(report);
+                        app.audit_saved_notice = auto_saved;
                         app.preview_style = PreviewStyle::Burned;
                         if !burned_png.is_empty() {
                             app.page_preview = Some(Arc::new(gpui_kit::Image::from_bytes(
@@ -830,6 +1618,7 @@ impl RedaktaApp {
                                 burned_png,
                             )));
                         }
+                        app.sync_active_to_batch_item();
                         app.pdf_error = None;
                     }
                     Err(e) => {
@@ -969,6 +1758,7 @@ impl RedaktaApp {
                     }
                 }
             }
+            self.sync_active_to_batch_item();
             self.burn_report = None;
             self.refresh_current_preview(cx);
         } else {
@@ -1096,7 +1886,7 @@ impl RedaktaApp {
                                         this.active_tab = ActiveTab::Pdf;
                                         cx.notify();
                                     }))
-                                    .child("PDF Workbench"),
+                                    .child("Workbench"),
                             )
                             .child(
                                 div()
@@ -1122,6 +1912,31 @@ impl RedaktaApp {
                                         cx.notify();
                                     }))
                                     .child("Text Sandbox"),
+                            )
+                            .child(
+                                div()
+                                    .id("tab-profiles")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(if self.active_tab == ActiveTab::Profiles {
+                                        rgb(BG_HOVER)
+                                    } else {
+                                        rgb(BG_VOID)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if self.active_tab == ActiveTab::Profiles {
+                                        rgb(TEXT_PRIMARY)
+                                    } else {
+                                        rgb(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_tab = ActiveTab::Profiles;
+                                        cx.notify();
+                                    }))
+                                    .child("Profiles"),
                             )
                             .child(
                                 div()
@@ -1308,6 +2123,12 @@ impl RedaktaApp {
                     .items_center()
                     .gap(px(8.0))
                     .when(self.active_tab == ActiveTab::Pdf, |el| {
+                        let in_batch = !self.batch_items.is_empty();
+                        let batch_ready_count = self
+                            .batch_items
+                            .iter()
+                            .filter(|it| it.scanned_doc.is_some())
+                            .count();
                         el.child(
                             div()
                                 .id("toolbar-open-pdf")
@@ -1321,16 +2142,34 @@ impl RedaktaApp {
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(TEXT_PRIMARY))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_pdf(cx);
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_pdf(in_batch, cx);
                                 }))
-                                .child(if self.selected_pdf.is_some() {
-                                    "Open Another..."
+                                .child(if in_batch {
+                                    "+ Add Files..."
                                 } else {
-                                    "Open PDF..."
+                                    "Open Files..."
                                 }),
                         )
-                        .when(self.needs_rescan && self.selected_pdf.is_some(), |el| {
+                        .child(
+                            div()
+                                .id("toolbar-open-folder")
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(rgb(BG_ELEVATED))
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_folder(cx);
+                                }))
+                                .child("Folder..."),
+                        )
+                        .when(self.needs_rescan && (self.selected_pdf.is_some() || in_batch), |el| {
                             el.child(
                                 div()
                                     .id("toolbar-rescan")
@@ -1344,13 +2183,48 @@ impl RedaktaApp {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(AMBER))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_pdf_scan(cx);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if in_batch {
+                                            this.run_batch_scan(cx);
+                                        } else {
+                                            this.run_pdf_scan(cx);
+                                        }
                                     }))
-                                    .child("Re-scan PDF"),
+                                    .child(if in_batch { "Re-scan Batch" } else { "Re-scan" }),
                             )
                         })
-                        .when(has_scanned && !self.needs_rescan, |el| {
+                        .when(in_batch && batch_ready_count > 0 && !self.needs_rescan, |el| {
+                            let disabled = self.batch_running || self.pdf_burning;
+                            el.child(
+                                div()
+                                    .id("toolbar-burn-all")
+                                    .px(px(13.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if disabled {
+                                        rgb(BG_ELEVATED)
+                                    } else {
+                                        rgb(CRIMSON)
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if disabled {
+                                        rgb(TEXT_MUTED)
+                                    } else {
+                                        rgb(0xffffff)
+                                    })
+                                    .when(!disabled, |b| b.cursor_pointer())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_batch_burn_all(cx);
+                                    }))
+                                    .child(if self.batch_running {
+                                        "Burning Batch...".to_string()
+                                    } else {
+                                        format!("Burn All ({} files)", batch_ready_count)
+                                    }),
+                            )
+                        })
+                        .when(!in_batch && has_scanned && !self.needs_rescan, |el| {
                             let disabled = self.pdf_burning || self.pdf_scanning;
                             el.child(
                                 div()
@@ -1558,6 +2432,25 @@ impl RedaktaApp {
             );
         }
 
+        // Batch completion summary banner
+        if let Some(ref bmsg) = self.batch_report_notice {
+            stage = stage.child(
+                div()
+                    .w_full()
+                    .max_w(px(780.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(EMERALD_SOFT))
+                    .border_1()
+                    .border_color(rgb(EMERALD_BORDER))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0x6ee7b7))
+                    .child(bmsg.clone()),
+            );
+        }
+
         // Post-burn verified completion bar
         if let Some(ref report) = self.burn_report {
             let output_name = Path::new(&report.output_pdf)
@@ -1754,7 +2647,7 @@ impl RedaktaApp {
             div()
                 .mt(px(72.0))
                 .w_full()
-                .max_w(px(480.0))
+                .max_w(px(540.0))
                 .p(px(28.0))
                 .rounded(px(12.0))
                 .bg(rgb(BG_CHROME))
@@ -1794,12 +2687,14 @@ impl RedaktaApp {
                     div()
                         .pt(px(6.0))
                         .flex()
+                        .flex_wrap()
+                        .justify_center()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .id("empty-choose-pdf")
-                                .px(px(18.0))
+                                .px(px(16.0))
                                 .py(px(9.0))
                                 .rounded(px(7.0))
                                 .cursor_pointer()
@@ -1808,28 +2703,46 @@ impl RedaktaApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(BG_VOID))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_pdf(cx);
+                                    this.pick_pdf(false, cx);
                                 }))
-                                .child("Choose PDF or Photo..."),
+                                .child("Open Files..."),
+                        )
+                        .child(
+                            div()
+                                .id("empty-choose-folder")
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(7.0))
+                                .cursor_pointer()
+                                .bg(rgb(CYAN_SOFT))
+                                .border_1()
+                                .border_color(rgb(CYAN_BORDER))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(CYAN))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_folder(cx);
+                                }))
+                                .child("Batch Folder..."),
                         )
                         .child(
                             div()
                                 .id("empty-try-sandbox")
-                                .px(px(14.0))
+                                .px(px(13.0))
                                 .py(px(9.0))
                                 .rounded(px(7.0))
                                 .cursor_pointer()
                                 .bg(rgb(BG_ELEVATED))
                                 .border_1()
                                 .border_color(rgb(BORDER_STRONG))
-                                .text_size(px(12.5))
+                                .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.active_tab = ActiveTab::Sandbox;
                                     cx.notify();
                                 }))
-                                .child("Try Text Sandbox"),
+                                .child("Text Sandbox"),
                         ),
                 )
                 .child(
@@ -1854,9 +2767,217 @@ impl RedaktaApp {
         )
     }
 
+    fn render_batch_queue_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let total = self.batch_items.len();
+        let burned_n = self
+            .batch_items
+            .iter()
+            .filter(|it| it.burn_report.is_some())
+            .count();
+        let rows: Vec<(usize, String, bool, bool, usize, usize, bool, Option<String>)> = self
+            .batch_items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let name = it
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let found = it
+                    .scanned_doc
+                    .as_ref()
+                    .map(|d| d.pages.iter().map(|p| p.findings.len()).sum())
+                    .unwrap_or(0);
+                (
+                    i,
+                    name,
+                    it.is_image,
+                    it.scanning,
+                    it.active_finding_ids.len(),
+                    found,
+                    it.burn_report.is_some(),
+                    it.error.clone(),
+                )
+            })
+            .collect();
+        let sel = self.selected_batch_idx;
+
+        div()
+            .w(px(252.0))
+            .h_full()
+            .bg(rgb(BG_CHROME))
+            .border_r_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(format!("BATCH QUEUE ({})", total)),
+                            )
+                            .when(burned_n > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(99.0))
+                                        .bg(rgb(EMERALD_SOFT))
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(EMERALD))
+                                        .child(format!("{}/{}", burned_n, total)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("batch-clear")
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(rgb(TEXT_MUTED))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_batch_queue(cx);
+                            }))
+                            .child("Clear"),
+                    ),
+            )
+            .when_some(self.batch_progress_label.clone(), |el, msg| {
+                el.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .bg(rgb(AMBER_SOFT))
+                        .border_b_1()
+                        .border_color(rgb(AMBER_BORDER))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(AMBER))
+                        .child(msg),
+                )
+            })
+            .child(
+                div()
+                    .id("batch-queue-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .children(rows.into_iter().map(
+                        |(idx, name, is_img, scanning, armed, found, burned, err)| {
+                            let is_sel = sel == Some(idx);
+                            let (status_txt, status_col) = if scanning {
+                                ("Scanning...".to_string(), AMBER)
+                            } else if err.is_some() {
+                                ("Error".to_string(), CRIMSON)
+                            } else if burned {
+                                (format!("Burned ({})", armed), EMERALD)
+                            } else if found > 0 || self.batch_items[idx].scanned_doc.is_some() {
+                                (format!("{}/{} hits", armed, found), TEXT_SECONDARY)
+                            } else {
+                                ("Queued".to_string(), TEXT_MUTED)
+                            };
+
+                            div()
+                                .id(SharedString::from(format!("batch-item-{}", idx)))
+                                .px(px(9.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(if is_sel {
+                                    rgb(BG_HOVER)
+                                } else {
+                                    rgb(BG_ELEVATED)
+                                })
+                                .border_1()
+                                .border_color(if is_sel {
+                                    rgb(BORDER_STRONG)
+                                } else {
+                                    rgb(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_batch_item(idx, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .px(px(4.0))
+                                                .py(px(1.0))
+                                                .rounded(px(3.0))
+                                                .bg(rgb(if is_img { CYAN_SOFT } else { CRIMSON_SOFT }))
+                                                .text_size(px(9.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(if is_img { CYAN } else { CRIMSON }))
+                                                .child(if is_img { "IMG" } else { "PDF" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(status_col))
+                                                .child(status_txt),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .font_weight(if is_sel {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if is_sel {
+                                            rgb(TEXT_PRIMARY)
+                                        } else {
+                                            rgb(TEXT_SECONDARY)
+                                        })
+                                        .child(name),
+                                )
+                        },
+                    )),
+            )
+    }
+
     fn render_inspector_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let total_hits = self.total_findings_count();
         let armed_hits = self.armed_findings_count();
+        let active_profile_id = self.profile_store.active().id.clone();
+        let profile_modified = self.is_profile_modified();
+        let quick_profiles: Vec<(String, String)> = self
+            .profile_store
+            .profiles
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
         let all_findings: Vec<(usize, usize, String, f32, String, bool)> = self
             .scanned_doc
             .as_ref()
@@ -1896,7 +3017,106 @@ impl RedaktaApp {
                     .border_color(rgb(BORDER_SUBTLE))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(px(11.0))
+                    // Quick Profile Switcher
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child("PROFILE"),
+                                            )
+                                            .when(profile_modified, |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(px(5.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(rgb(AMBER_SOFT))
+                                                        .text_size(px(9.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(AMBER))
+                                                        .child("Modified"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("inspector-manage-profiles")
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(EMERALD))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_tab = ActiveTab::Profiles;
+                                                cx.notify();
+                                            }))
+                                            .child(if profile_modified {
+                                                "Save Profile ->"
+                                            } else {
+                                                "Manage"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .children(quick_profiles.into_iter().map(|(pid, pname)| {
+                                        let is_act = pid == active_profile_id;
+                                        let short = truncate_snippet(&pname, 20);
+                                        let pid_click = pid.clone();
+                                        div()
+                                            .id(SharedString::from(format!("qprof-{}", pid)))
+                                            .px(px(7.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(if is_act {
+                                                rgb(EMERALD_SOFT)
+                                            } else {
+                                                rgb(BG_ELEVATED)
+                                            })
+                                            .border_1()
+                                            .border_color(if is_act {
+                                                rgb(EMERALD_BORDER)
+                                            } else {
+                                                rgb(BORDER_SUBTLE)
+                                            })
+                                            .text_size(px(10.0))
+                                            .font_weight(if is_act {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if is_act {
+                                                rgb(0x6ee7b7)
+                                            } else {
+                                                rgb(TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(move |this, _, win, cx| {
+                                                this.apply_profile(&pid_click, Some(win), cx);
+                                            }))
+                                            .child(short)
+                                    })),
+                            ),
+                    )
                     // Sensitivity
                     .child(
                         div()
@@ -2091,6 +3311,7 @@ impl RedaktaApp {
                                                     } else {
                                                         this.active_finding_ids.clear();
                                                     }
+                                                    this.sync_active_to_batch_item();
                                                     this.burn_report = None;
                                                     this.refresh_current_preview(cx);
                                                 } else {
@@ -2204,6 +3425,7 @@ impl RedaktaApp {
                                                 .flat_map(|p| p.findings.iter().map(|f| f.id))
                                                 .collect();
                                         }
+                                        this.sync_active_to_batch_item();
                                         this.burn_report = None;
                                         this.refresh_current_preview(cx);
                                     }
@@ -2276,6 +3498,7 @@ impl RedaktaApp {
                                         this.active_finding_ids.insert(id);
                                     }
                                     this.current_page = page_num.saturating_sub(1);
+                                    this.sync_active_to_batch_item();
                                     this.burn_report = None;
                                     this.refresh_current_preview(cx);
                                 }))
@@ -3091,6 +4314,465 @@ impl RedaktaApp {
             )
     }
 
+    fn render_profiles_workspace(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let store_path = default_profiles_path().display().to_string();
+        let active_id = self.profile_store.active().id.clone();
+        let mut profiles = self.profile_store.profiles.clone();
+        // Show user custom profiles first so newly saved profiles appear immediately without scrolling.
+        profiles.sort_by_key(|p| p.builtin);
+        let auto_audit = self.auto_save_audit;
+
+        div()
+            .id("profiles-workspace")
+            .flex_1()
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(28.0))
+            .py(px(18.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(960.0))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    // Header
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(EMERALD))
+                                            .child("NUSATERRA REDACTION PROFILES · LOCAL JSON CONFIG"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("Saved Settings & Team Profiles"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .child(format!(
+                                                "Save your favorite threshold, OCR/Vision pipeline, UU PDP classes, output suffix, and audit setting. Local file: {}",
+                                                store_path
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("profiles-import-json")
+                                    .flex_shrink_0()
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(BG_ELEVATED))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.import_profile_dialog(cx);
+                                    }))
+                                    .child("Import Profile JSON..."),
+                            ),
+                    )
+                    // Feedback notices
+                    .when_some(self.profile_notice.clone(), |el, msg| {
+                        el.child(
+                            div()
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(EMERALD_SOFT))
+                                .border_1()
+                                .border_color(rgb(EMERALD_BORDER))
+                                .text_size(px(12.0))
+                                .text_color(rgb(EMERALD))
+                                .child(msg),
+                        )
+                    })
+                    .when_some(self.profile_error.clone(), |el, err| {
+                        el.child(
+                            div()
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(CRIMSON_SOFT))
+                                .border_1()
+                                .border_color(rgb(CRIMSON_BORDER))
+                                .text_size(px(12.0))
+                                .text_color(rgb(CRIMSON))
+                                .child(err),
+                        )
+                    })
+                    // Save Current Settings Card
+                    .child(
+                        div()
+                            .p(px(16.0))
+                            .rounded(px(10.0))
+                            .bg(rgb(BG_CHROME))
+                            .border_1()
+                            .border_color(rgb(EMERALD_BORDER))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("Save Current Inspector Settings as New Profile"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .child(format!(
+                                                "Thr {:.2} · {:?} · {}/11 classes",
+                                                self.min_score,
+                                                self.ocr_mode,
+                                                self.enabled_labels.len()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child("PROFILE NAME"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(34.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(rgb(BG_VOID))
+                                                    .border_1()
+                                                    .border_color(rgb(BORDER_STRONG))
+                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .flex()
+                                                    .items_center()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        Input::new(&self.profile_name_input)
+                                                            .appearance(false)
+                                                            .h_full(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(155.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child("OUTPUT SUFFIX"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(34.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(rgb(BG_VOID))
+                                                    .border_1()
+                                                    .border_color(rgb(BORDER_STRONG))
+                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .flex()
+                                                    .items_center()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        Input::new(&self.profile_suffix_input)
+                                                            .appearance(false)
+                                                            .h_full(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("toggle-auto-audit")
+                                            .h(px(34.0))
+                                            .px(px(11.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .bg(rgb(if auto_audit { EMERALD_SOFT } else { BG_ELEVATED }))
+                                            .border_1()
+                                            .border_color(rgb(if auto_audit {
+                                                EMERALD_BORDER
+                                            } else {
+                                                BORDER_STRONG
+                                            }))
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if auto_audit {
+                                                EMERALD
+                                            } else {
+                                                TEXT_SECONDARY
+                                            }))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.auto_save_audit = !this.auto_save_audit;
+                                                cx.notify();
+                                            }))
+                                            .child(if auto_audit {
+                                                "Auto Audit JSON: ON"
+                                            } else {
+                                                "Auto Audit JSON: OFF"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("save-current-profile")
+                                            .h(px(34.0))
+                                            .px(px(16.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .bg(rgb(TEXT_PRIMARY))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(BG_VOID))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.save_current_as_profile(win, cx);
+                                            }))
+                                            .child("Save Profile"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Tip: Customize sensitivity, OCR/Vision mode, and UU PDP classes in the right Inspector Rail (or Text Sandbox), then save them here. Exported JSON profiles also work directly in redakta-cli --profile <file.json>."),
+                            ),
+                    )
+                    // Saved & Built-in Profiles List
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .children(profiles.into_iter().map(|prof| {
+                                let is_active = prof.id == active_id;
+                                let pid_apply = prof.id.clone();
+                                let pid_export = prof.id.clone();
+                                let pid_del = prof.id.clone();
+                                let is_builtin = prof.builtin;
+                                let meta_line = format!(
+                                    "Threshold {:.2} · Pipeline {:?} · {}/11 UU PDP classes · Suffix {} · Auto Audit {}",
+                                    prof.min_score,
+                                    prof.ocr_mode,
+                                    prof.enabled_labels.len(),
+                                    prof.sanitized_suffix(),
+                                    if prof.auto_save_audit { "ON" } else { "OFF" }
+                                );
+
+                                div()
+                                    .p(px(15.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgb(BG_CHROME))
+                                    .border_1()
+                                    .border_color(rgb(if is_active {
+                                        EMERALD_BORDER
+                                    } else {
+                                        BORDER_SUBTLE
+                                    }))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(rgb(if is_builtin {
+                                                                CYAN_SOFT
+                                                            } else {
+                                                                AMBER_SOFT
+                                                            }))
+                                                            .border_1()
+                                                            .border_color(rgb(if is_builtin {
+                                                                CYAN_BORDER
+                                                            } else {
+                                                                AMBER_BORDER
+                                                            }))
+                                                            .text_size(px(9.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(if is_builtin {
+                                                                CYAN
+                                                            } else {
+                                                                AMBER
+                                                            }))
+                                                            .child(if is_builtin {
+                                                                "BUILT-IN"
+                                                            } else {
+                                                                "CUSTOM"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(14.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(TEXT_PRIMARY))
+                                                            .child(prof.name.clone()),
+                                                    )
+                                                    .when(is_active, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .px(px(7.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(99.0))
+                                                                .bg(rgb(EMERALD_SOFT))
+                                                                .border_1()
+                                                                .border_color(rgb(EMERALD_BORDER))
+                                                                .text_size(px(9.5))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(rgb(EMERALD))
+                                                                .child("ACTIVE"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("prof-apply-{}", prof.id)))
+                                                            .px(px(11.0))
+                                                            .py(px(5.0))
+                                                            .rounded(px(5.0))
+                                                            .cursor_pointer()
+                                                            .bg(rgb(if is_active {
+                                                                BG_ELEVATED
+                                                            } else {
+                                                                TEXT_PRIMARY
+                                                            }))
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(if is_active {
+                                                                TEXT_MUTED
+                                                            } else {
+                                                                BG_VOID
+                                                            }))
+                                                            .on_click(cx.listener(move |this, _, win, cx| {
+                                                                this.apply_profile(&pid_apply, Some(win), cx);
+                                                            }))
+                                                            .child(if is_active { "Applied" } else { "Apply" }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("prof-export-{}", prof.id)))
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(px(5.0))
+                                                            .cursor_pointer()
+                                                            .bg(rgb(BG_ELEVATED))
+                                                            .border_1()
+                                                            .border_color(rgb(BORDER_STRONG))
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(TEXT_SECONDARY))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.export_profile_dialog(pid_export.clone(), cx);
+                                                            }))
+                                                            .child("Export JSON"),
+                                                    )
+                                                    .when(!is_builtin, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .id(SharedString::from(format!("prof-del-{}", prof.id)))
+                                                                .px(px(9.0))
+                                                                .py(px(5.0))
+                                                                .rounded(px(5.0))
+                                                                .cursor_pointer()
+                                                                .bg(rgb(CRIMSON_SOFT))
+                                                                .border_1()
+                                                                .border_color(rgb(CRIMSON_BORDER))
+                                                                .text_size(px(11.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(CRIMSON))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.delete_custom_profile(&pid_del, cx);
+                                                                }))
+                                                                .child("Delete"),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    .when(!prof.description.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child(prof.description.clone()),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(meta_line),
+                                    )
+                            })),
+                    ),
+            )
+    }
+
     fn render_status_bar(&self) -> impl IntoElement {
         let model_status = if self.engine_ready {
             ("Text: Redakta 278M INT8", EMERALD)
@@ -3210,6 +4892,11 @@ impl RedaktaApp {
                     .items_center()
                     .gap(px(14.0))
                     .text_color(rgb(TEXT_MUTED))
+                    .child(format!(
+                        "Profile: {}{}",
+                        self.profile_store.active().name,
+                        if self.is_profile_modified() { " *" } else { "" }
+                    ))
                     .child(last_timing)
                     .child("UU PDP (27/2022) · NusaTerra Workbench"),
             )
@@ -3233,11 +4920,17 @@ impl Render for RedaktaApp {
                     .flex()
                     .overflow_hidden()
                     .when(self.active_tab == ActiveTab::Pdf, |el| {
-                        el.child(self.render_document_stage(cx))
-                            .child(self.render_inspector_rail(cx))
+                        el.when(!self.batch_items.is_empty(), |b| {
+                            b.child(self.render_batch_queue_rail(cx))
+                        })
+                        .child(self.render_document_stage(cx))
+                        .child(self.render_inspector_rail(cx))
                     })
                     .when(self.active_tab == ActiveTab::Sandbox, |el| {
                         el.child(self.render_sandbox_workspace(cx))
+                    })
+                    .when(self.active_tab == ActiveTab::Profiles, |el| {
+                        el.child(self.render_profiles_workspace(cx))
                     })
                     .when(self.active_tab == ActiveTab::Models, |el| {
                         el.child(self.render_models_workspace(cx))

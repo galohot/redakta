@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod ocr;
 pub mod pdf;
+pub mod profile;
 pub mod vision;
 
 use serde::{Deserialize, Serialize};
@@ -204,4 +205,34 @@ pub struct RedactReport {
     pub preview_before_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_after_b64: Option<String>,
+}
+
+/// Combined UU PDP compliance manifest emitted by batch redaction runs (Desktop & CLI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchAuditReport {
+    pub tool: String,
+    pub regulation: String,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub output_dir: String,
+    pub total_files: usize,
+    pub succeeded_files: usize,
+    pub failed_files: usize,
+    pub total_redactions: usize,
+    pub counts_by_label: BTreeMap<String, usize>,
+    pub elapsed_ms: f64,
+    pub files: Vec<BatchFileAuditEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchFileAuditEntry {
+    pub input: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    pub status: String,
+    pub total_redactions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<RedactReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
