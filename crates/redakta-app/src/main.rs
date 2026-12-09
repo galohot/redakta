@@ -7,8 +7,11 @@ use gpui_kit::*;
 use redakta_core::engine::RedaktaEngine;
 use redakta_core::ocr::check_tesseract_available;
 use redakta_core::pdf::{
-    bind_pdfium, burn_scanned_pdf, render_page_preview_png, scan_pdf, PreviewStyle,
-    ScannedDocument,
+    bind_pdfium, burn_scanned_pdf, render_page_preview_png, scan_pdf, scan_pdf_with_vision,
+    PreviewStyle, ScannedDocument,
+};
+use redakta_core::vision::{
+    burn_scanned_image, is_image_path, scan_image_with_vision, RedaktaVisionEngine,
 };
 use redakta_core::{DetectedSpan, OcrMode, RedactOptions, RedactReport, ENTITY_LABELS};
 use std::collections::{BTreeSet, HashSet};
@@ -65,17 +68,22 @@ enum ActiveTab {
 #[derive(Clone)]
 struct ResourcePaths {
     model_dir: PathBuf,
+    vision_model: Option<PathBuf>,
     pdfium_dir: Option<PathBuf>,
     tessdata_dir: Option<PathBuf>,
 }
 
 fn resolve_resource_paths() -> ResourcePaths {
     let mut model_candidates: Vec<PathBuf> = Vec::new();
+    let mut vision_candidates: Vec<PathBuf> = Vec::new();
     let mut pdfium_candidates: Vec<PathBuf> = Vec::new();
     let mut tess_candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(env_model) = std::env::var("REDAKTA_MODEL_DIR") {
         model_candidates.push(PathBuf::from(env_model));
+    }
+    if let Ok(env_vision) = std::env::var("REDAKTA_VISION_MODEL") {
+        vision_candidates.push(PathBuf::from(env_vision));
     }
     if let Ok(env_pdfium) = std::env::var("REDAKTA_PDFIUM_DIR") {
         pdfium_candidates.push(PathBuf::from(env_pdfium));
@@ -85,6 +93,8 @@ fn resolve_resource_paths() -> ResourcePaths {
         if let Some(parent) = exe.parent() {
             model_candidates.push(parent.join("resources").join("model"));
             model_candidates.push(parent.join("model"));
+            vision_candidates.push(parent.join("resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
+            vision_candidates.push(parent.join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
             pdfium_candidates.push(parent.join("resources").join("libs"));
             pdfium_candidates.push(parent.join("libs"));
             pdfium_candidates.push(parent.to_path_buf());
@@ -93,6 +103,7 @@ fn resolve_resource_paths() -> ResourcePaths {
 
             if let Some(contents) = parent.parent() {
                 model_candidates.push(contents.join("Resources").join("model"));
+                vision_candidates.push(contents.join("Resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
                 pdfium_candidates.push(contents.join("Resources").join("libs"));
                 pdfium_candidates.push(contents.join("Frameworks"));
                 tess_candidates.push(contents.join("Resources").join("tessdata"));
@@ -103,6 +114,7 @@ fn resolve_resource_paths() -> ResourcePaths {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(root) = manifest_dir.parent().and_then(|p| p.parent()) {
         model_candidates.push(root.join("resources").join("model"));
+        vision_candidates.push(root.join("resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
         pdfium_candidates.push(root.join("resources").join("libs"));
         pdfium_candidates.push(root.join("vendor").join("pdfium-linux-x64").join("lib"));
         tess_candidates.push(root.join("resources").join("tessdata"));
@@ -113,6 +125,7 @@ fn resolve_resource_paths() -> ResourcePaths {
         .find(|p| p.join("model_int8.onnx").exists())
         .unwrap_or_else(|| PathBuf::from("resources/model"));
 
+    let vision_model = vision_candidates.into_iter().find(|p| p.exists());
     let pdfium_dir = pdfium_candidates.into_iter().find(|p| p.exists());
     let tessdata_dir = tess_candidates
         .into_iter()
@@ -120,6 +133,7 @@ fn resolve_resource_paths() -> ResourcePaths {
 
     ResourcePaths {
         model_dir,
+        vision_model,
         pdfium_dir,
         tessdata_dir,
     }
@@ -139,6 +153,8 @@ fn truncate_snippet(s: &str, max_chars: usize) -> String {
 struct RedaktaApp {
     paths: ResourcePaths,
     engine: Arc<Mutex<Option<RedaktaEngine>>>,
+    vision_engine: Arc<Mutex<Option<RedaktaVisionEngine>>>,
+    vision_ready: bool,
     engine_ready: bool,
     engine_error: Option<String>,
     tesseract_ready: bool,
@@ -177,6 +193,7 @@ impl RedaktaApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let paths = resolve_resource_paths();
         let engine = Arc::new(Mutex::new(None));
+        let vision_engine = Arc::new(Mutex::new(None));
         let (tesseract_ready, tesseract_path) = check_tesseract_available(None);
         let tesseract_bin = tesseract_ready.then(|| tesseract_path.display().to_string());
 
@@ -217,9 +234,39 @@ impl RedaktaApp {
         })
         .detach();
 
+        if let Some(vpath) = paths.vision_model.clone() {
+            let vision_arc = Arc::clone(&vision_engine);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { RedaktaVisionEngine::load(&vpath, 0) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Ok(veng) = res {
+                        *vision_arc.lock().unwrap() = Some(veng);
+                        app.vision_ready = true;
+                        if app
+                            .selected_pdf
+                            .as_deref()
+                            .map(is_image_path)
+                            .unwrap_or(false)
+                            && app.scanned_doc.is_none()
+                            && !app.pdf_scanning
+                        {
+                            app.run_pdf_scan(cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
         Self {
             paths,
             engine,
+            vision_engine,
+            vision_ready: false,
             engine_ready: false,
             engine_error: None,
             tesseract_ready,
@@ -255,19 +302,23 @@ impl RedaktaApp {
                 .background_executor()
                 .spawn(async {
                     rfd::FileDialog::new()
-                        .add_filter("PDF Documents", &["pdf"])
+                        .add_filter("PDF & Photos (KTP/KK/Scan)", &["pdf", "png", "jpg", "jpeg"])
                         .pick_file()
                 })
                 .await;
 
             if let Some(path) = picked {
                 let _ = this.update(cx, |app, cx| {
+                    let is_img = is_image_path(&path);
                     app.selected_pdf = Some(path);
                     app.pdf_error = None;
                     app.burn_report = None;
                     app.audit_saved_notice = None;
                     app.active_tab = ActiveTab::Pdf;
-                    if app.engine_ready {
+                    if is_img {
+                        app.ocr_mode = OcrMode::Vision;
+                    }
+                    if (is_img && app.vision_ready) || (!is_img && app.engine_ready) {
                         app.run_pdf_scan(cx);
                     } else {
                         cx.notify();
@@ -282,16 +333,29 @@ impl RedaktaApp {
         let Some(input_path) = self.selected_pdf.clone() else {
             return;
         };
-        if self.pdf_scanning || self.pdf_burning || !self.engine_ready {
+        let use_vision = is_image_path(&input_path) || self.ocr_mode == OcrMode::Vision;
+        if self.pdf_scanning || self.pdf_burning {
+            return;
+        }
+        if use_vision && !self.vision_ready {
+            self.pdf_error = Some("Redakta Vision ONNX model not found (place yolo11s_v2_1_9m_1024.onnx in resources/vision/ or set REDAKTA_VISION_MODEL).".to_string());
+            cx.notify();
+            return;
+        }
+        if !use_vision && !self.engine_ready {
             return;
         }
 
         let opts = RedactOptions {
-            min_score: self.min_score,
+            min_score: if use_vision { self.min_score.min(0.45) } else { self.min_score },
             ocr_mode: self.ocr_mode,
             dpi: 250,
             include_raw_in_audit: false,
-            enabled_labels: self.enabled_labels.iter().cloned().collect(),
+            enabled_labels: if use_vision {
+                Vec::new()
+            } else {
+                self.enabled_labels.iter().cloned().collect()
+            },
             tesseract_bin: self.tesseract_bin.clone(),
             tessdata_dir: self
                 .paths
@@ -309,19 +373,34 @@ impl RedaktaApp {
         cx.notify();
 
         let engine_arc = Arc::clone(&self.engine);
+        let vision_arc = Arc::clone(&self.vision_engine);
         let pdfium_dir = self.paths.pdfium_dir.clone();
 
         cx.spawn(async move |this, cx| {
             let res: Result<(ScannedDocument, Vec<u8>), String> = cx
                 .background_executor()
                 .spawn(async move {
-                    let pdfium = bind_pdfium(pdfium_dir.as_deref()).map_err(|e| e.to_string())?;
-                    let mut guard = engine_arc.lock().unwrap();
-                    let eng = guard
-                        .as_mut()
-                        .ok_or_else(|| "Model is still loading.".to_string())?;
-                    let scanned =
-                        scan_pdf(eng, &pdfium, &input_path, &opts).map_err(|e| e.to_string())?;
+                    let scanned = if is_image_path(&input_path) {
+                        let mut vguard = vision_arc.lock().unwrap();
+                        let veng = vguard
+                            .as_mut()
+                            .ok_or_else(|| "Vision model is still loading.".to_string())?;
+                        scan_image_with_vision(veng, &input_path, &opts).map_err(|e| e.to_string())?
+                    } else if opts.ocr_mode == OcrMode::Vision {
+                        let pdfium = bind_pdfium(pdfium_dir.as_deref()).map_err(|e| e.to_string())?;
+                        let mut vguard = vision_arc.lock().unwrap();
+                        let veng = vguard
+                            .as_mut()
+                            .ok_or_else(|| "Vision model is still loading.".to_string())?;
+                        scan_pdf_with_vision(veng, &pdfium, &input_path, &opts).map_err(|e| e.to_string())?
+                    } else {
+                        let pdfium = bind_pdfium(pdfium_dir.as_deref()).map_err(|e| e.to_string())?;
+                        let mut guard = engine_arc.lock().unwrap();
+                        let eng = guard
+                            .as_mut()
+                            .ok_or_else(|| "Model is still loading.".to_string())?;
+                        scan_pdf(eng, &pdfium, &input_path, &opts).map_err(|e| e.to_string())?
+                    };
 
                     let all_ids: HashSet<usize> = scanned
                         .pages
@@ -429,7 +508,12 @@ impl RedaktaApp {
             .and_then(|s| s.to_str())
             .unwrap_or("document");
         let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
-        let output_path = parent.join(format!("{}_REDACTED.pdf", stem));
+        let is_img = is_image_path(&input_path);
+        let output_path = if is_img {
+            parent.join(format!("{}_REDACTED.png", stem))
+        } else {
+            parent.join(format!("{}_REDACTED.pdf", stem))
+        };
 
         let active_ids = self.active_finding_ids.clone();
         let page_idx = self
@@ -445,8 +529,13 @@ impl RedaktaApp {
             let res: Result<(RedactReport, Vec<u8>), String> = cx
                 .background_executor()
                 .spawn(async move {
-                    let report = burn_scanned_pdf(&scanned, &active_ids, &output_path, false)
-                        .map_err(|e| e.to_string())?;
+                    let report = if is_img {
+                        burn_scanned_image(&scanned, &active_ids, &output_path)
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        burn_scanned_pdf(&scanned, &active_ids, &output_path, false)
+                            .map_err(|e| e.to_string())?
+                    };
                     let burned_png = if let Some(page) = scanned.pages.get(page_idx) {
                         render_page_preview_png(page, &active_ids, PreviewStyle::Burned, 1100)
                             .map_err(|e| e.to_string())?
@@ -1479,7 +1568,8 @@ impl RedaktaApp {
                                         [
                                             (OcrMode::Auto, "Auto"),
                                             (OcrMode::Never, "Digital"),
-                                            (OcrMode::Always, "Force OCR"),
+                                            (OcrMode::Always, "OCR"),
+                                            (OcrMode::Vision, "Vision"),
                                         ]
                                         .into_iter()
                                         .map(|(mode, lbl)| {

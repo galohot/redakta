@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod ocr;
 pub mod pdf;
+pub mod vision;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -64,6 +65,8 @@ pub enum OcrMode {
     Auto,
     Always,
     Never,
+    /// Zero-OCR pixel-native visual PII redaction (`nusaterra/redakta-vision-9m`).
+    Vision,
 }
 
 impl Default for OcrMode {

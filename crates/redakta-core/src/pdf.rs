@@ -222,7 +222,7 @@ fn digital_span_to_pixel_boxes(
     rects
 }
 
-fn burn_rects_on_image(
+pub(crate) fn burn_rects_on_image(
     img: &mut RgbImage,
     labeled_rects: &[(String, Vec<[i32; 4]>)],
 ) {
@@ -439,7 +439,7 @@ pub fn redact_pdf(
         let (digital_text, digital_boxes) = extract_digital_page_text(&page)?;
         let use_ocr = match opts.ocr_mode {
             OcrMode::Always => true,
-            OcrMode::Never => false,
+            OcrMode::Never | OcrMode::Vision => false,
             OcrMode::Auto => digital_text.trim().chars().count() < 25,
         };
 
@@ -711,7 +711,7 @@ pub fn scan_pdf(
         let (digital_text, digital_boxes) = extract_digital_page_text(&page)?;
         let use_ocr = match opts.ocr_mode {
             OcrMode::Always => true,
-            OcrMode::Never => false,
+            OcrMode::Never | OcrMode::Vision => false,
             OcrMode::Auto => digital_text.trim().chars().count() < 25,
         };
 
@@ -909,5 +909,98 @@ pub fn burn_scanned_pdf(
         entities: audit_entities,
         preview_before_b64: None,
         preview_after_b64: None,
+    })
+}
+
+/// Scan every page of a PDF using the OCR-free pixel-native `RedaktaVisionEngine` (`NT-005`).
+pub fn scan_pdf_with_vision(
+    vision: &mut crate::vision::RedaktaVisionEngine,
+    pdfium: &Pdfium,
+    input_pdf: impl AsRef<Path>,
+    opts: &RedactOptions,
+) -> Result<ScannedDocument> {
+    let input_path = input_pdf.as_ref();
+    let t0 = Instant::now();
+
+    let doc = pdfium
+        .load_pdf_from_file(input_path, None)
+        .with_context(|| format!("Failed to open PDF {}", input_path.display()))?;
+
+    let n_pages = doc.pages().len() as usize;
+    let mut pages: Vec<ScannedPage> = Vec::with_capacity(n_pages);
+    let mut next_id: usize = 0;
+    let conf = opts.min_score.clamp(0.10, 0.99);
+
+    for p_idx in 0..n_pages {
+        let page = doc
+            .pages()
+            .get(p_idx as u16)
+            .with_context(|| format!("Failed to load page {}", p_idx + 1))?;
+        let page_w = page.width().value;
+        let page_h = page.height().value;
+
+        let target_w = ((page_w / 72.0) * opts.dpi.min(180) as f32).round().max(100.0) as i32;
+        let render_cfg = PdfRenderConfig::new()
+            .set_target_width(target_w)
+            .render_form_data(true)
+            .render_annotations(true);
+
+        let rgb_img = page
+            .render_with_config(&render_cfg)
+            .context("Failed to rasterize PDF page")?
+            .as_image()
+            .to_rgb8();
+
+        let boxes = vision.predict_image(&rgb_img, conf, 0.45)?;
+        let mut findings: Vec<ScannedFinding> = Vec::new();
+        for vb in boxes {
+            if !opts.label_enabled(&vb.label) {
+                continue;
+            }
+            let pad = 3;
+            let b = vb.bbox;
+            let padded = [
+                (b[0] - pad).max(0),
+                (b[1] - pad).max(0),
+                (b[2] + pad).min(rgb_img.width() as i32),
+                (b[3] + pad).min(rgb_img.height() as i32),
+            ];
+            let id = next_id;
+            next_id += 1;
+            let tag = format!("{}:{},{},{},{}", vb.label, padded[0], padded[1], padded[2], padded[3]);
+            findings.push(ScannedFinding {
+                id,
+                page: p_idx + 1,
+                mode: "vision_pixel_burn".to_string(),
+                sha256_prefix: sha256_prefix_12(&tag),
+                text: format!(
+                    "[visual box {}x{} @ {},{}]",
+                    padded[2] - padded[0],
+                    padded[3] - padded[1],
+                    padded[0],
+                    padded[1]
+                ),
+                label: vb.label,
+                score: vb.score,
+                rects: vec![padded],
+            });
+        }
+
+        pages.push(ScannedPage {
+            page_num: p_idx + 1,
+            width_pt: page_w,
+            height_pt: page_h,
+            image: rgb_img,
+            used_ocr: false,
+            findings,
+        });
+    }
+
+    let scan_elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok(ScannedDocument {
+        input_pdf: input_path.to_path_buf(),
+        pages,
+        ocr_pages: Vec::new(),
+        scan_elapsed_ms: (scan_elapsed_ms * 100.0).round() / 100.0,
     })
 }
