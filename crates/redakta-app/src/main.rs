@@ -1025,9 +1025,9 @@ impl RedaktaApp {
                                             .text_size(px(10.5))
                                             .text_color(rgb(TEXT_MUTED))
                                             .child(if models::is_lite_downloader_enabled() {
-                                                "v0.3.0 · Lite"
+                                                "v0.3.1 · Lite"
                                             } else {
-                                                "v0.3.0 · Offline"
+                                                "v0.3.1 · Offline"
                                             }),
                                     ),
                             ),

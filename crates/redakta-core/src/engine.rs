@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use tokenizers::{Tokenizer, TruncationDirection, TruncationParams, TruncationStrategy};
 
 pub struct RedaktaEngine {
-    _env: ort::environment::Environment,
     session: Session,
     tokenizer: Tokenizer,
     model_path: PathBuf,
@@ -50,12 +49,9 @@ impl RedaktaEngine {
             intra_threads
         };
 
-        let env = ort::init()
-            .with_name("redakta")
-            .build()
-            .map_err(|e| anyhow::anyhow!("Failed to initialize ONNX Runtime: {}", e))?;
+        let env = crate::shared_ort_env()?;
 
-        let session = Session::builder(&env)
+        let session = Session::builder(env)
             .map_err(|e| anyhow::anyhow!("Failed to create ONNX session builder: {}", e))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow::anyhow!("Failed to set optimization level: {}", e))?
@@ -70,7 +66,6 @@ impl RedaktaEngine {
             .any(|inp| inp.name() == "token_type_ids");
 
         Ok(Self {
-            _env: env,
             session,
             tokenizer,
             model_path: onnx_path,

@@ -7,6 +7,63 @@ pub mod vision;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
+
+static SHARED_ORT_ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+
+/// Process-wide singleton ONNX Runtime environment shared by Redakta Text and Redakta Vision.
+/// ONNX Runtime forbids creating more than one Environment per process.
+pub fn shared_ort_env() -> anyhow::Result<&'static ort::environment::Environment> {
+    let res = SHARED_ORT_ENV.get_or_init(|| {
+        ort::init()
+            .with_name("nusaterra-redakta")
+            .build()
+            .map_err(|e| format!("Failed to initialize ONNX Runtime: {}", e))
+    });
+    match res {
+        Ok(env) => Ok(env),
+        Err(msg) => anyhow::bail!("{}", msg),
+    }
+}
+
+#[cfg(test)]
+mod ort_env_tests {
+    use super::*;
+
+    #[test]
+    fn shared_ort_env_initializes_once_across_threads() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let env = shared_ort_env().expect("shared_ort_env should succeed");
+                    env as *const ort::environment::Environment as usize
+                })
+            })
+            .collect();
+        let ptrs: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(ptrs.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn text_and_vision_load_together_in_same_process() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let text_dir = root.join("resources").join("model");
+        let vision_onnx = root.join("resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx");
+        if text_dir.join("model_int8.onnx").exists() && vision_onnx.exists() {
+            let t1 = std::thread::spawn(move || engine::RedaktaEngine::load(&text_dir, 1));
+            let t2 = std::thread::spawn(move || vision::RedaktaVisionEngine::load(&vision_onnx, 1));
+            let e1 = t1.join().unwrap();
+            let e2 = t2.join().unwrap();
+            assert!(e1.is_ok(), "RedaktaEngine::load failed: {:?}", e1.err());
+            assert!(e2.is_ok(), "RedaktaVisionEngine::load failed: {:?}", e2.err());
+        }
+    }
+}
 
 pub const ENTITY_LABELS: [&str; 11] = [
     "NAMA",

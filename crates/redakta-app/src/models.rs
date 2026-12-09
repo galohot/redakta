@@ -199,7 +199,7 @@ where
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(20))
         .timeout_read(std::time::Duration::from_secs(120))
-        .user_agent("NusaTerra-Workbench/0.3.0 (Model-Downloader; Zero-Telemetry)")
+        .user_agent("NusaTerra-Workbench/0.3.1 (Model-Downloader; Zero-Telemetry)")
         .build();
 
     for spec in files {

@@ -37,7 +37,6 @@ pub struct VisualBox {
 }
 
 pub struct RedaktaVisionEngine {
-    _env: ort::environment::Environment,
     session: Session,
     model_path: PathBuf,
     input_name: String,
@@ -59,12 +58,9 @@ impl RedaktaVisionEngine {
             intra_threads
         };
 
-        let env = ort::init()
-            .with_name("redakta-vision")
-            .build()
-            .map_err(|e| anyhow::anyhow!("Failed to initialize ONNX Runtime: {}", e))?;
+        let env = crate::shared_ort_env()?;
 
-        let session = Session::builder(&env)
+        let session = Session::builder(env)
             .map_err(|e| anyhow::anyhow!("Failed to create ONNX session builder: {}", e))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow::anyhow!("Failed to set optimization level: {}", e))?
@@ -80,7 +76,6 @@ impl RedaktaVisionEngine {
             .unwrap_or_else(|| "images".to_string());
 
         Ok(Self {
-            _env: env,
             session,
             model_path: path.to_path_buf(),
             input_name,
