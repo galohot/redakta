@@ -6,11 +6,11 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.5"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["M. Dedi Irawan", "Rivaldo Harviansyah"]
-homepage = "https://redakta.nusaterra.site"
+homepage = "https://nusaterra.site"
 repository = "https://github.com/galohot/redakta"
 
 [profile.release]

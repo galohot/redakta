@@ -3,13 +3,22 @@ name = "redakta"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Redakta by NusaTerra — Pure Rust GPUI Air-Gapped Indonesian UU PDP PDF Redactor"
+description = "NusaTerra Workbench — Pure Rust GPUI Air-Gapped Desktop App for Redakta (NT-004) & Redakta Vision (NT-005)"
+
+[features]
+default = []
+# Only enabled in the Lightweight App-Only build.
+# All-in-One offline builds compile with zero HTTP/TLS dependencies.
+model-downloader = ["dep:ureq", "dep:sha2", "dep:hex"]
 
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
 gpui-kit = "0.6.4"
+hex = { version = "0.4", optional = true }
 open = "5.3"
 redakta-core = { path = "../redakta-core" }
 rfd = "0.15"
 serde_json = "1.0"
+sha2 = { version = "0.10", optional = true }
+ureq = { version = "2", default-features = false, features = ["tls"], optional = true }

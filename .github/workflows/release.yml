@@ -1,4 +1,4 @@
-name: Release Redakta GPUI Desktop App (All-in-One Offline)
+name: Release NusaTerra Workbench (All-in-One Offline + Lite App-Only)
 
 on:
   push:
@@ -50,7 +50,7 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
 
-      - name: Build Redakta GPUI desktop app and CLI (Unix)
+      - name: Build All-in-One (Zero HTTP) and Lite (Model Downloader) binaries (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -59,28 +59,63 @@ jobs:
             CLANG_RES=$(clang -print-resource-dir)
             export RUSTFLAGS="-L ${CLANG_RES}/lib/darwin -l clang_rt.osx"
           fi
+          mkdir -p bin_offline bin_lite
+          # 1. All-in-One Offline binary (default features = zero HTTP/TLS code)
           cargo build --release --target ${{ matrix.target }} -p redakta -p redakta-core
+          cp "target/${{ matrix.target }}/release/redakta" bin_offline/nusaterra
+          cp "target/${{ matrix.target }}/release/redakta-cli" bin_offline/redakta-cli
 
-      - name: Build Redakta GPUI desktop app and CLI (Windows)
+          # 2. Lite App-Only binary (model-downloader feature = HF downloader only)
+          cargo build --release --target ${{ matrix.target }} -p redakta --features model-downloader
+          cp "target/${{ matrix.target }}/release/redakta" bin_lite/nusaterra
+          cp "target/${{ matrix.target }}/release/redakta-cli" bin_lite/redakta-cli
+
+      - name: Build All-in-One (Zero HTTP) and Lite (Model Downloader) binaries (Windows)
         if: runner.os == 'Windows'
-        run: cargo build --release --target ${{ matrix.target }} -p redakta -p redakta-core
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin_offline", "bin_lite" | Out-Null
+          cargo build --release --target ${{ matrix.target }} -p redakta -p redakta-core
+          Copy-Item "target\${{ matrix.target }}\release\redakta.exe" "bin_offline\NusaTerra.exe"
+          Copy-Item "target\${{ matrix.target }}\release\redakta-cli.exe" "bin_offline\redakta-cli.exe"
 
-      - name: Download bundled Redakta INT8 ONNX model, PDFium, and OCR data
+          cargo build --release --target ${{ matrix.target }} -p redakta --features model-downloader
+          Copy-Item "target\${{ matrix.target }}\release\redakta.exe" "bin_lite\NusaTerra.exe"
+          Copy-Item "target\${{ matrix.target }}\release\redakta-cli.exe" "bin_lite\redakta-cli.exe"
+
+      - name: Download runtime libraries (PDFium + Tesseract data) and ONNX models
         shell: bash
         run: |
-          mkdir -p bundle_res/model bundle_res/libs bundle_res/tessdata
-          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/model_int8.onnx" -o bundle_res/model/model_int8.onnx
-          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/tokenizer.json" -o bundle_res/model/tokenizer.json
-          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/config.json" -o bundle_res/model/config.json
+          mkdir -p runtime_res/libs runtime_res/tessdata models_res/model models_res/vision
 
+          # Runtime libs (included in both All-in-One and Lite)
           curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/${{ matrix.pdfium_asset }}" -o pdfium.tgz
           mkdir -p pdfium_tmp
           tar -xzf pdfium.tgz -C pdfium_tmp
-          cp "pdfium_tmp/${{ matrix.pdfium_lib }}" bundle_res/libs/
+          cp "pdfium_tmp/${{ matrix.pdfium_lib }}" runtime_res/libs/
           rm -rf pdfium_tmp pdfium.tgz
 
-          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ind.traineddata" -o bundle_res/tessdata/ind.traineddata
-          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -o bundle_res/tessdata/eng.traineddata
+          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ind.traineddata" -o runtime_res/tessdata/ind.traineddata
+          curl -fL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -o runtime_res/tessdata/eng.traineddata
+
+          # Official ONNX Models (included in All-in-One only; Lite downloads on demand from HF)
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/model_int8.onnx" -o models_res/model/model_int8.onnx
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/tokenizer.json" -o models_res/model/tokenizer.json
+          curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/config.json" -o models_res/model/config.json
+          curl -fL "https://huggingface.co/nusaterra/redakta-vision-9m/resolve/main/onnx/yolo11s_v2_1_9m_1024.onnx" -o models_res/vision/yolo11s_v2_1_9m_1024.onnx
+
+          # Verify pinned SHA-256 digests
+          if command -v sha256sum >/dev/null 2>&1; then
+            SHA="sha256sum"
+          else
+            SHA="shasum -a 256"
+          fi
+          $SHA -c <<'EOF'
+          c13053bacef68c1ee4d955004cf0c1e22db92cce6bf62edc3d894d07064981dc  models_res/model/model_int8.onnx
+          acbd420e2269cdc1ef45332d3d5c418be4aef6b8cb5a0b7ccae0893485307153  models_res/model/tokenizer.json
+          895c2fe2e612fb1e1063d3fc9f11da274fa3795ce1a35380a5d62a049dee2315  models_res/model/config.json
+          cb88d5b249712257313124d224a16a251382937bc1093595acd2ba406fb8cd59  models_res/vision/yolo11s_v2_1_9m_1024.onnx
+          EOF
 
       - name: Bundle self-contained Tesseract OCR (Windows)
         if: runner.os == 'Windows'
@@ -95,17 +130,16 @@ jobs:
           if (-not (Test-Path "$tessDir\tesseract.exe")) {
             throw "tesseract.exe not found after choco install"
           }
-          New-Item -ItemType Directory -Force -Path "bundle_res\tesseract" | Out-Null
-          Copy-Item "$tessDir\tesseract.exe" "bundle_res\tesseract\"
-          Copy-Item "$tessDir\*.dll" "bundle_res\tesseract\"
+          New-Item -ItemType Directory -Force -Path "runtime_res\tesseract" | Out-Null
+          Copy-Item "$tessDir\tesseract.exe" "runtime_res\tesseract\"
+          Copy-Item "$tessDir\*.dll" "runtime_res\tesseract\"
 
-          # Verify bundled tesseract runs completely self-contained (System32-only PATH)
           $oldPath = $env:PATH
           $env:PATH = "C:\Windows\System32"
           try {
-            & ".\bundle_res\tesseract\tesseract.exe" --version
+            & ".\runtime_res\tesseract\tesseract.exe" --version
             if ($LASTEXITCODE -ne 0) { throw "Bundled tesseract --version failed" }
-            $langs = (& ".\bundle_res\tesseract\tesseract.exe" --list-langs --tessdata-dir ".\bundle_res\tessdata") -join "`n"
+            $langs = (& ".\runtime_res\tesseract\tesseract.exe" --list-langs --tessdata-dir ".\runtime_res\tessdata") -join "`n"
             Write-Host $langs
             if ($LASTEXITCODE -ne 0 -or $langs -notmatch "\bind\b" -or $langs -notmatch "\beng\b") {
               throw "Bundled tesseract missing ind/eng tessdata"
@@ -119,62 +153,81 @@ jobs:
         shell: bash
         run: |
           brew install tesseract dylibbundler
-          mkdir -p bundle_res/tesseract
-          cp "$(brew --prefix)/bin/tesseract" bundle_res/tesseract/tesseract
-          chmod u+w bundle_res/tesseract/tesseract
-          dylibbundler -od -b -x bundle_res/tesseract/tesseract -d bundle_res/tesseract/libs -p @executable_path/libs
-          codesign --force --sign - bundle_res/tesseract/libs/*.dylib bundle_res/tesseract/tesseract
-          ./bundle_res/tesseract/tesseract --version
-          LANGS=$(./bundle_res/tesseract/tesseract --list-langs --tessdata-dir bundle_res/tessdata)
+          mkdir -p runtime_res/tesseract
+          cp "$(brew --prefix)/bin/tesseract" runtime_res/tesseract/tesseract
+          chmod u+w runtime_res/tesseract/tesseract
+          dylibbundler -od -b -x runtime_res/tesseract/tesseract -d runtime_res/tesseract/libs -p @executable_path/libs
+          codesign --force --sign - runtime_res/tesseract/libs/*.dylib runtime_res/tesseract/tesseract
+          ./runtime_res/tesseract/tesseract --version
+          LANGS=$(./runtime_res/tesseract/tesseract --list-langs --tessdata-dir runtime_res/tessdata)
           echo "$LANGS"
           echo "$LANGS" | grep -qx "ind"
           echo "$LANGS" | grep -qx "eng"
 
-      - name: Package Linux all-in-one offline tarball
+      - name: Package Linux All-in-One and Lite tarballs
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.2.0}"
-          DIR="Redakta-${TAG}-linux-x64-offline"
-          mkdir -p "$DIR/resources"
-          cp "target/${{ matrix.target }}/release/redakta" "$DIR/redakta"
-          cp "target/${{ matrix.target }}/release/redakta-cli" "$DIR/redakta-cli"
-          cp -r bundle_res/* "$DIR/resources/"
-          cp LICENSE README.md "$DIR/"
-          tar -czf "${DIR}.tar.gz" "$DIR"
-          sha256sum "${DIR}.tar.gz" > "${DIR}.tar.gz.sha256"
+          TAG="${GITHUB_REF_NAME:-v0.3.0}"
           mkdir -p release_out
-          mv "${DIR}.tar.gz" "${DIR}.tar.gz.sha256" release_out/
 
-      - name: Package Windows all-in-one offline zip and Inno Setup installer
+          # 1. All-in-One Offline
+          DIR_FULL="NusaTerra-Workbench-${TAG}-linux-x64-all-in-one"
+          mkdir -p "$DIR_FULL/resources"
+          cp bin_offline/nusaterra bin_offline/redakta-cli "$DIR_FULL/"
+          cp -r runtime_res/* "$DIR_FULL/resources/"
+          cp -r models_res/* "$DIR_FULL/resources/"
+          cp LICENSE README.md "$DIR_FULL/"
+          tar -czf "${DIR_FULL}.tar.gz" "$DIR_FULL"
+          sha256sum "${DIR_FULL}.tar.gz" > "${DIR_FULL}.tar.gz.sha256"
+          mv "${DIR_FULL}.tar.gz" "${DIR_FULL}.tar.gz.sha256" release_out/
+
+          # 2. Lite App-Only
+          DIR_LITE="NusaTerra-Workbench-${TAG}-linux-x64-lite"
+          mkdir -p "$DIR_LITE/resources"
+          cp bin_lite/nusaterra bin_lite/redakta-cli "$DIR_LITE/"
+          cp -r runtime_res/* "$DIR_LITE/resources/"
+          cp LICENSE README.md "$DIR_LITE/"
+          tar -czf "${DIR_LITE}.tar.gz" "$DIR_LITE"
+          sha256sum "${DIR_LITE}.tar.gz" > "${DIR_LITE}.tar.gz.sha256"
+          mv "${DIR_LITE}.tar.gz" "${DIR_LITE}.tar.gz.sha256" release_out/
+
+      - name: Package Windows All-in-One and Lite installers + portable zips
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $TAG = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.2.2" }
+          $TAG = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.3.0" }
           $VER = $TAG.TrimStart("v")
-          $DIR = "Redakta-$TAG-windows-x64-offline"
-          New-Item -ItemType Directory -Force -Path "$DIR\resources" | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\redakta.exe" "$DIR\Redakta.exe"
-          Copy-Item "target\${{ matrix.target }}\release\redakta-cli.exe" "$DIR\redakta-cli.exe"
-          Copy-Item -Recurse "bundle_res\*" "$DIR\resources\"
-          Copy-Item "LICENSE", "README.md" "$DIR\"
-          Compress-Archive -Path $DIR -DestinationPath "$DIR.zip" -Force
-          $hash = (Get-FileHash "$DIR.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $DIR.zip" | Out-File -Encoding ascii "$DIR.zip.sha256"
           New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
-          Move-Item "$DIR.zip", "$DIR.zip.sha256" "release_out\"
 
-          # Build 1-click Windows setup.exe via Inno Setup (preinstalled on windows-latest)
-          $iss = @"
+          function Build-Variant {
+            param([string]$Variant, [string]$BinDir, [bool]$IncludeModels, [string]$LabelSuffix)
+            $DIR = "NusaTerra-Workbench-$TAG-windows-x64-$Variant"
+            New-Item -ItemType Directory -Force -Path "$DIR\resources" | Out-Null
+            Copy-Item "$BinDir\NusaTerra.exe" "$DIR\NusaTerra.exe"
+            Copy-Item "$BinDir\redakta-cli.exe" "$DIR\redakta-cli.exe"
+            Copy-Item -Recurse "runtime_res\*" "$DIR\resources\"
+            if ($IncludeModels) {
+              Copy-Item -Recurse "models_res\*" "$DIR\resources\"
+            }
+            Copy-Item "LICENSE", "README.md" "$DIR\"
+
+            Compress-Archive -Path $DIR -DestinationPath "$DIR.zip" -Force
+            $zhash = (Get-FileHash "$DIR.zip" -Algorithm SHA256).Hash.ToLower()
+            "$zhash  $DIR.zip" | Out-File -Encoding ascii "$DIR.zip.sha256"
+            Move-Item "$DIR.zip", "$DIR.zip.sha256" "release_out\"
+
+            $baseName = "NusaTerra-Workbench-$TAG-windows-x64-$Variant-setup"
+            $iss = @"
           [Setup]
-          AppName=Redakta by NusaTerra
+          AppName=NusaTerra Workbench ($LabelSuffix)
           AppVersion=$VER
           AppPublisher=NusaTerra Research
-          AppPublisherURL=https://redakta.nusaterra.site
-          DefaultDirName={autopf}\NusaTerra\Redakta
-          DefaultGroupName=Redakta
+          AppPublisherURL=https://nusaterra.site
+          DefaultDirName={autopf}\NusaTerra\Workbench
+          DefaultGroupName=NusaTerra Workbench
           OutputDir=release_out
-          OutputBaseFilename=Redakta-$TAG-windows-x64-setup
+          OutputBaseFilename=$baseName
           Compression=lzma2/fast
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
@@ -185,68 +238,85 @@ jobs:
           Source: "$DIR\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
-          Name: "{group}\Redakta (Offline UU PDP Redactor)"; Filename: "{app}\Redakta.exe"
-          Name: "{autodesktop}\Redakta"; Filename: "{app}\Redakta.exe"; Tasks: desktopicon
+          Name: "{group}\NusaTerra Workbench"; Filename: "{app}\NusaTerra.exe"
+          Name: "{autodesktop}\NusaTerra Workbench"; Filename: "{app}\NusaTerra.exe"; Tasks: desktopicon
 
           [Tasks]
           Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
           [Run]
-          Filename: "{app}\Redakta.exe"; Description: "Launch Redakta"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\NusaTerra.exe"; Description: "Launch NusaTerra Workbench"; Flags: nowait postinstall skipifsilent
           "@
-          $iss | Out-File -Encoding ascii "redakta.iss"
-          iscc "redakta.iss"
-          $setup = "release_out\Redakta-$TAG-windows-x64-setup.exe"
-          $shash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          "$shash  Redakta-$TAG-windows-x64-setup.exe" | Out-File -Encoding ascii "$setup.sha256"
+            $iss | Out-File -Encoding ascii "workbench-$Variant.iss"
+            iscc "workbench-$Variant.iss"
+            $setup = "release_out\$baseName.exe"
+            $shash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+            "$shash  $baseName.exe" | Out-File -Encoding ascii "$setup.sha256"
+          }
 
-      - name: Package macOS .app bundle into DMG
+          Build-Variant -Variant "all-in-one" -BinDir "bin_offline" -IncludeModels $true -LabelSuffix "All-in-One Offline"
+          Build-Variant -Variant "lite" -BinDir "bin_lite" -IncludeModels $false -LabelSuffix "Lite"
+
+      - name: Package macOS All-in-One and Lite DMGs
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.2.0}"
+          TAG="${GITHUB_REF_NAME:-v0.3.0}"
           VER="${TAG#v}"
-          APP="dmg_root/Redakta.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/redakta" "$APP/Contents/MacOS/redakta"
-          cp "target/${{ matrix.target }}/release/redakta-cli" "$APP/Contents/MacOS/redakta-cli"
-          cp -r bundle_res/* "$APP/Contents/Resources/"
-          cat > "$APP/Contents/Info.plist" <<EOF
+          mkdir -p release_out
+
+          package_dmg() {
+            local VARIANT="$1"
+            local BIN_DIR="$2"
+            local WITH_MODELS="$3"
+            local ROOT="dmg_${VARIANT}"
+            local APP="${ROOT}/NusaTerra Workbench.app"
+            rm -rf "$ROOT"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+            cp "${BIN_DIR}/nusaterra" "$APP/Contents/MacOS/nusaterra"
+            cp "${BIN_DIR}/redakta-cli" "$APP/Contents/MacOS/redakta-cli"
+            cp -r runtime_res/* "$APP/Contents/Resources/"
+            if [ "$WITH_MODELS" = "1" ]; then
+              cp -r models_res/* "$APP/Contents/Resources/"
+            fi
+            cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key><string>Redakta</string>
-            <key>CFBundleDisplayName</key><string>Redakta</string>
-            <key>CFBundleIdentifier</key><string>site.nusaterra.redakta</string>
+            <key>CFBundleName</key><string>NusaTerra Workbench</string>
+            <key>CFBundleDisplayName</key><string>NusaTerra Workbench</string>
+            <key>CFBundleIdentifier</key><string>site.nusaterra.workbench</string>
             <key>CFBundleVersion</key><string>${VER}</string>
             <key>CFBundleShortVersionString</key><string>${VER}</string>
-            <key>CFBundleExecutable</key><string>redakta</string>
+            <key>CFBundleExecutable</key><string>nusaterra</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
-          ln -s /Applications dmg_root/Applications
-          DMG="Redakta-${TAG}-${{ matrix.name }}-offline.dmg"
-          hdiutil create -volname "Redakta" -srcfolder dmg_root -ov -format UDZO "$DMG"
-          shasum -a 256 "$DMG" > "${DMG}.sha256"
-          mkdir -p release_out
-          mv "$DMG" "${DMG}.sha256" release_out/
+            ln -s /Applications "${ROOT}/Applications"
+            local DMG="NusaTerra-Workbench-${TAG}-${{ matrix.name }}-${VARIANT}.dmg"
+            hdiutil create -volname "NusaTerra Workbench" -srcfolder "$ROOT" -ov -format UDZO "$DMG"
+            shasum -a 256 "$DMG" > "${DMG}.sha256"
+            mv "$DMG" "${DMG}.sha256" release_out/
+          }
+
+          package_dmg "all-in-one" "bin_offline" "1"
+          package_dmg "lite" "bin_lite" "0"
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
-          name: "Redakta ${{ github.ref_name }} (All-in-One Offline GPUI App)"
+          name: "NusaTerra Workbench ${{ github.ref_name }} (All-in-One Offline + Lite)"
           body: |
-            ## Redakta by NusaTerra — Pure Rust GPUI Air-Gapped UU PDP PDF Redactor
+            ## NusaTerra Workbench — Native Rust + GPUI Offline UU PDP Redactor
 
-            Zero Electron. Zero WebView. Zero Python. Zero Cloud.
-            Each all-in-one offline archive (~280 MB) bundles:
-            - **Redakta PDP 278M INT8 ONNX** (`nusaterra/redakta-pdp-278m`, 265 MB)
-            - Native **GPUI** GPU-accelerated Rust desktop app (`Redakta`) + standalone CLI (`redakta-cli`)
-            - Statically linked ONNX Runtime + Hugging Face `tokenizers`
-            - Prebuilt PDFium + bundled **Tesseract OCR** (`ind` + `eng`) for scanned & photocopied PDFs out of the box
+            Wraps NusaTerra's independent open-weight models (`Redakta 278M INT8` + optional `Redakta Vision 9.4M OCR-Free`) inside one zero-Electron, zero-Python native desktop app.
 
-            Unplug Wi-Fi before first launch — it works 100% offline immediately.
+            ### Choose Your Build
+            1. **All-in-One Offline (~315 MB)** — Compiled with **zero HTTP/TLS code**. Bundles App + PDFium + Tesseract + **Redakta Text (278M)** + **Redakta Vision (9.4M)**. Unplug Wi-Fi before first launch.
+            2. **Lite App-Only (~25 MB)** — Just the native executable + runtime libraries. Download **Redakta Text (282 MB, Core)** and optionally **Redakta Vision (36.4 MB, Optional for phone photos/biometrics)** from inside Model Manager. Internet is strictly hardcoded to `huggingface.co/nusaterra/*` (SHA-256 verified) and NEVER used for telemetry or documents.
+
+            See [https://nusaterra.site](https://nusaterra.site) for full checksums, research dossiers (`NT-004`, `NT-005`), and USB air-gap import instructions.
           files: release_out/*
