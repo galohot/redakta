@@ -11,7 +11,7 @@ edition = "2024"
 license = "MIT"
 authors = ["M. Dedi Irawan", "Rivaldo Harviansyah"]
 homepage = "https://nusaterra.site"
-repository = "https://github.com/galohot/redakta"
+repository = "https://github.com/nusaterra-ai/redakta"
 
 [profile.release]
 opt-level = 3
