@@ -10,8 +10,8 @@ use models::{DownloadProgress, ModelId};
 use redakta_core::engine::RedaktaEngine;
 use redakta_core::ocr::check_tesseract_available;
 use redakta_core::pdf::{
-    bind_pdfium, burn_scanned_pdf, render_page_preview_png, scan_pdf, scan_pdf_with_vision,
-    PreviewStyle, ScannedDocument,
+    bind_pdfium, burn_scanned_pdf, has_pdfium_library, render_page_preview_png, scan_pdf,
+    scan_pdf_with_vision, PreviewStyle, ScannedDocument,
 };
 use redakta_core::vision::{
     burn_scanned_image, is_image_path, scan_image_with_vision, RedaktaVisionEngine,
@@ -97,6 +97,11 @@ fn resolve_resource_paths() -> ResourcePaths {
         pdfium_candidates.push(PathBuf::from(env_pdfium));
     }
 
+    // Writable per-user model store (used by Lite downloads and USB local imports;
+    // checked before bundled resources so user updates persist across restarts).
+    model_candidates.push(models::user_text_model_dir());
+    vision_candidates.push(models::user_vision_model_path());
+
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             model_candidates.push(parent.join("resources").join("model"));
@@ -119,18 +124,17 @@ fn resolve_resource_paths() -> ResourcePaths {
         }
     }
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        model_candidates.push(root.join("resources").join("model"));
-        vision_candidates.push(root.join("resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
-        pdfium_candidates.push(root.join("resources").join("libs"));
-        pdfium_candidates.push(root.join("vendor").join("pdfium-linux-x64").join("lib"));
-        tess_candidates.push(root.join("resources").join("tessdata"));
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(root) = manifest_dir.parent().and_then(|p| p.parent()) {
+            model_candidates.push(root.join("resources").join("model"));
+            vision_candidates.push(root.join("resources").join("vision").join("yolo11s_v2_1_9m_1024.onnx"));
+            pdfium_candidates.push(root.join("resources").join("libs"));
+            pdfium_candidates.push(root.join("vendor").join("pdfium-linux-x64").join("lib"));
+            tess_candidates.push(root.join("resources").join("tessdata"));
+        }
     }
-
-    // Writable per-user model store (used by Lite downloads and USB local imports)
-    model_candidates.push(models::user_text_model_dir());
-    vision_candidates.push(models::user_vision_model_path());
 
     let model_dir = model_candidates
         .into_iter()
@@ -138,7 +142,9 @@ fn resolve_resource_paths() -> ResourcePaths {
         .unwrap_or_else(models::user_text_model_dir);
 
     let vision_model = vision_candidates.into_iter().find(|p| p.exists());
-    let pdfium_dir = pdfium_candidates.into_iter().find(|p| p.exists());
+    let pdfium_dir = pdfium_candidates
+        .into_iter()
+        .find(|p| has_pdfium_library(p));
     let tessdata_dir = tess_candidates
         .into_iter()
         .find(|p| p.join("ind.traineddata").exists());
@@ -167,7 +173,9 @@ struct RedaktaApp {
     engine: Arc<Mutex<Option<RedaktaEngine>>>,
     vision_engine: Arc<Mutex<Option<RedaktaVisionEngine>>>,
     vision_ready: bool,
+    vision_error: Option<String>,
     engine_ready: bool,
+    text_model_installed: bool,
     engine_error: Option<String>,
     tesseract_ready: bool,
     tesseract_bin: Option<String>,
@@ -245,6 +253,7 @@ impl RedaktaApp {
                         Ok(eng) => {
                             *engine_arc.lock().unwrap() = Some(eng);
                             app.engine_ready = true;
+                            app.text_model_installed = true;
                             app.engine_error = None;
                             if app.selected_pdf.is_some()
                                 && app.scanned_doc.is_none()
@@ -272,18 +281,25 @@ impl RedaktaApp {
                     .spawn(async move { RedaktaVisionEngine::load(&vpath, 0) })
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    if let Ok(veng) = res {
-                        *vision_arc.lock().unwrap() = Some(veng);
-                        app.vision_ready = true;
-                        if app
-                            .selected_pdf
-                            .as_deref()
-                            .map(is_image_path)
-                            .unwrap_or(false)
-                            && app.scanned_doc.is_none()
-                            && !app.pdf_scanning
-                        {
-                            app.run_pdf_scan(cx);
+                    match res {
+                        Ok(veng) => {
+                            *vision_arc.lock().unwrap() = Some(veng);
+                            app.vision_ready = true;
+                            app.vision_error = None;
+                            if app
+                                .selected_pdf
+                                .as_deref()
+                                .map(is_image_path)
+                                .unwrap_or(false)
+                                && app.scanned_doc.is_none()
+                                && !app.pdf_scanning
+                            {
+                                app.run_pdf_scan(cx);
+                            }
+                        }
+                        Err(e) => {
+                            app.vision_ready = false;
+                            app.vision_error = Some(e.to_string());
                         }
                     }
                     cx.notify();
@@ -297,12 +313,10 @@ impl RedaktaApp {
             engine,
             vision_engine,
             vision_ready: false,
+            vision_error: None,
             engine_ready: false,
-            engine_error: if has_initial_text_model {
-                None
-            } else {
-                Some("Redakta Text model not installed yet — download or import in Models tab.".into())
-            },
+            text_model_installed: has_initial_text_model,
+            engine_error: None,
             tesseract_ready,
             tesseract_bin,
             active_tab: initial_tab,
@@ -349,7 +363,9 @@ impl RedaktaApp {
                     Ok(eng) => {
                         *engine_arc.lock().unwrap() = Some(eng);
                         app.engine_ready = true;
+                        app.text_model_installed = true;
                         app.engine_error = None;
+                        app.pdf_error = None;
                         app.model_notice = Some(
                             "Redakta Text (278M INT8) loaded and ready — you can unplug Wi-Fi now."
                                 .to_string(),
@@ -381,6 +397,8 @@ impl RedaktaApp {
                     Ok(veng) => {
                         *vision_arc.lock().unwrap() = Some(veng);
                         app.vision_ready = true;
+                        app.vision_error = None;
+                        app.pdf_error = None;
                         app.model_notice = Some(
                             "Redakta Vision (9.4M OCR-Free) loaded — phone photo & biometric redaction is ready offline."
                                 .to_string(),
@@ -388,6 +406,7 @@ impl RedaktaApp {
                     }
                     Err(e) => {
                         app.vision_ready = false;
+                        app.vision_error = Some(e.to_string());
                         app.model_error = Some(format!("Failed to load Redakta Vision: {}", e));
                     }
                 }
@@ -560,11 +579,7 @@ impl RedaktaApp {
                     if is_img {
                         app.ocr_mode = OcrMode::Vision;
                     }
-                    if (is_img && app.vision_ready) || (!is_img && app.engine_ready) {
-                        app.run_pdf_scan(cx);
-                    } else {
-                        cx.notify();
-                    }
+                    app.run_pdf_scan(cx);
                 });
             }
         })
@@ -580,16 +595,31 @@ impl RedaktaApp {
             return;
         }
         if use_vision && !self.vision_ready {
-            self.pdf_error = Some("Redakta Vision ONNX model not found (place yolo11s_v2_1_9m_1024.onnx in resources/vision/ or set REDAKTA_VISION_MODEL).".to_string());
+            self.pdf_error = Some(
+                "Redakta Vision (9.4M OCR-Free) is not installed yet. Open the Models tab to download the optional 36.4 MB Vision model or import a local .onnx file."
+                    .to_string(),
+            );
             cx.notify();
             return;
         }
         if !use_vision && !self.engine_ready {
+            self.pdf_error = Some(if !self.text_model_installed {
+                "Redakta Text (278M INT8) is not installed yet. Open the Models tab to download from Hugging Face or import a local folder."
+                    .to_string()
+            } else {
+                "Redakta Text model is still loading — scanning will start automatically in a moment."
+                    .to_string()
+            });
+            cx.notify();
             return;
         }
 
         let opts = RedactOptions {
-            min_score: if use_vision { self.min_score.min(0.45) } else { self.min_score },
+            min_score: if use_vision {
+                (self.min_score - 0.15).clamp(0.25, 0.85)
+            } else {
+                self.min_score
+            },
             ocr_mode: self.ocr_mode,
             dpi: 250,
             include_raw_in_audit: false,
@@ -1025,9 +1055,9 @@ impl RedaktaApp {
                                             .text_size(px(10.5))
                                             .text_color(rgb(TEXT_MUTED))
                                             .child(if models::is_lite_downloader_enabled() {
-                                                "v0.3.1 · Lite"
+                                                concat!("v", env!("CARGO_PKG_VERSION"), " · Lite")
                                             } else {
-                                                "v0.3.1 · Offline"
+                                                concat!("v", env!("CARGO_PKG_VERSION"), " · Offline")
                                             }),
                                     ),
                             ),
@@ -1345,7 +1375,16 @@ impl RedaktaApp {
                                         this.run_burn_export(cx);
                                     }))
                                     .child(if self.pdf_burning {
-                                        "Burning PDF...".to_string()
+                                        if self
+                                            .selected_pdf
+                                            .as_deref()
+                                            .map(is_image_path)
+                                            .unwrap_or(false)
+                                        {
+                                            "Burning Image...".to_string()
+                                        } else {
+                                            "Burning PDF...".to_string()
+                                        }
                                     } else {
                                         format!("Burn & Export ({})", armed_count)
                                     }),
@@ -1399,7 +1438,49 @@ impl RedaktaApp {
             .items_center()
             .gap(px(16.0));
 
-        // Engine missing error banner (e.g. running .exe inside Windows ZIP preview)
+        // Guidance banner when Core Text model is not yet installed (e.g. Lite first run)
+        if !self.text_model_installed && self.engine_error.is_none() {
+            stage = stage.child(
+                div()
+                    .w_full()
+                    .max_w(px(760.0))
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(AMBER_SOFT))
+                    .border_1()
+                    .border_color(rgb(AMBER_BORDER))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Redakta Text (278M INT8) is not installed yet. Download or import it in the Models tab to scan PDFs."),
+                    )
+                    .child(
+                        div()
+                            .id("stage-open-models")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(rgb(AMBER))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(BG_VOID))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_tab = ActiveTab::Models;
+                                cx.notify();
+                            }))
+                            .child("Open Models"),
+                    ),
+            );
+        }
+
+        // Real engine load error banner (e.g. running .exe inside Windows ZIP preview)
         if let Some(ref err) = self.engine_error {
             let zip_hint = err.contains("not found") || err.contains("No such file");
             stage = stage.child(
@@ -1426,13 +1507,14 @@ impl RedaktaApp {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(TEXT_SECONDARY))
-                                .child("Extract the full .zip archive before launching Redakta.exe, or install with Redakta-setup.exe."),
+                                .child("Extract the full .zip archive before launching NusaTerra.exe, or install with the Windows setup.exe."),
                         )
                     }),
             );
         }
 
         if let Some(ref err) = self.pdf_error {
+            let needs_models = err.contains("Models tab");
             stage = stage.child(
                 div()
                     .w_full()
@@ -1442,9 +1524,37 @@ impl RedaktaApp {
                     .bg(rgb(CRIMSON_SOFT))
                     .border_1()
                     .border_color(rgb(CRIMSON_BORDER))
-                    .text_size(px(12.0))
-                    .text_color(rgb(0xfca5a5))
-                    .child(err.clone()),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(0xfca5a5))
+                            .child(err.clone()),
+                    )
+                    .when(needs_models, |el| {
+                        el.child(
+                            div()
+                                .id("pdf-err-open-models")
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .bg(rgb(BG_ELEVATED))
+                                .border_1()
+                                .border_color(rgb(CRIMSON_BORDER))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_tab = ActiveTab::Models;
+                                    cx.notify();
+                                }))
+                                .child("Open Models"),
+                        )
+                    }),
             );
         }
 
@@ -1481,8 +1591,15 @@ impl RedaktaApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(0x6ee7b7))
                                     .child(format!(
-                                        "Burned {} redactions into {} ({:.0} ms · 0 text bytes left)",
-                                        report.total_redactions, output_name, report.elapsed_ms
+                                        "Burned {} redactions into {} ({:.0} ms · {})",
+                                        report.total_redactions,
+                                        output_name,
+                                        report.elapsed_ms,
+                                        if is_image_path(Path::new(&report.output_pdf)) {
+                                            "EXIF stripped · pixels burned"
+                                        } else {
+                                            "0 text bytes left"
+                                        }
                                     )),
                             )
                             .child(
@@ -1519,6 +1636,12 @@ impl RedaktaApp {
 
         // Scanning state
         if self.pdf_scanning {
+            let scanning_vision = self
+                .selected_pdf
+                .as_deref()
+                .map(is_image_path)
+                .unwrap_or(false)
+                || self.ocr_mode == OcrMode::Vision;
             return stage.child(
                 div()
                     .mt(px(80.0))
@@ -1544,7 +1667,11 @@ impl RedaktaApp {
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT_SECONDARY))
-                            .child("Running PDFium + local OCR (if scanned) + Redakta v2.2 INT8 ONNX."),
+                            .child(if scanning_vision {
+                                "Running Redakta Vision 9.4M OCR-Free pixel detector on CPU."
+                            } else {
+                                "Running PDFium + local OCR (if scanned) + Redakta 278M INT8 ONNX."
+                            }),
                     ),
             );
         }
@@ -1558,12 +1685,19 @@ impl RedaktaApp {
                         .iter()
                         .filter(|f| self.active_finding_ids.contains(&f.id))
                         .count();
-                    (p.page_num, d.pages.len(), p.used_ocr, armed_on_page, p.findings.len())
+                    (
+                        p.page_num,
+                        d.pages.len(),
+                        p.used_ocr,
+                        p.used_vision,
+                        armed_on_page,
+                        p.findings.len(),
+                    )
                 })
             });
 
             return stage
-                .when_some(page_meta, |el, (pg, total, ocr, armed, found)| {
+                .when_some(page_meta, |el, (pg, total, ocr, vis, armed, found)| {
                     el.child(
                         div()
                             .w_full()
@@ -1577,7 +1711,9 @@ impl RedaktaApp {
                                 "Page {} of {} · {}",
                                 pg,
                                 total,
-                                if ocr {
+                                if vis {
+                                    "Redakta Vision 9.4M (OCR-Free)"
+                                } else if ocr {
                                     "Scanned image (Tesseract ind+eng OCR)"
                                 } else {
                                     "Digital text layer (PDFium)"
@@ -1646,13 +1782,13 @@ impl RedaktaApp {
                         .text_size(px(19.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(TEXT_PRIMARY))
-                        .child("Open a PDF to scan and review"),
+                        .child("Open a PDF or photo to scan and review"),
                 )
                 .child(
                     div()
                         .text_size(px(12.5))
                         .text_color(rgb(TEXT_SECONDARY))
-                        .child("Every detected NIK, name, address, or account is highlighted for review before permanent pixel burn."),
+                        .child("Every detected NIK, name, address, face, or signature is highlighted for review before permanent pixel burn."),
                 )
                 .child(
                     div()
@@ -1674,7 +1810,7 @@ impl RedaktaApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.pick_pdf(cx);
                                 }))
-                                .child("Choose PDF Document..."),
+                                .child("Choose PDF or Photo..."),
                         )
                         .child(
                             div()
@@ -1707,8 +1843,12 @@ impl RedaktaApp {
                         .justify_between()
                         .text_size(px(10.5))
                         .text_color(rgb(TEXT_MUTED))
-                        .child("265 MB INT8 ONNX")
-                        .child("Digital & Scanned OCR")
+                        .child(if self.vision_ready {
+                            "278M INT8 + 9.4M Vision"
+                        } else {
+                            "278M INT8 ONNX"
+                        })
+                        .child("PDF · Scanned OCR · Photos")
                         .child("0 Network Sockets"),
                 ),
         )
@@ -1838,7 +1978,13 @@ impl RedaktaApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT_MUTED))
                                     .child("OCR PIPELINE")
-                                    .child(if self.tesseract_ready {
+                                    .child(if self.ocr_mode == OcrMode::Vision {
+                                        if self.vision_ready {
+                                            "OCR-free (Vision)"
+                                        } else {
+                                            "Vision not installed"
+                                        }
+                                    } else if self.tesseract_ready {
                                         "ind+eng ready"
                                     } else {
                                         "missing binary"
@@ -2325,6 +2471,50 @@ impl RedaktaApp {
                                 )
                             }),
                     )
+                    .when(!self.engine_ready, |el| {
+                        el.child(
+                            div()
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(AMBER_SOFT))
+                                .border_1()
+                                .border_color(rgb(AMBER_BORDER))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(if !self.text_model_installed {
+                                            "Redakta Text model is not installed yet."
+                                        } else {
+                                            "Loading Redakta Text (278M INT8)..."
+                                        }),
+                                )
+                                .when(!self.text_model_installed, |b| {
+                                    b.child(
+                                        div()
+                                            .id("sandbox-open-models")
+                                            .px(px(9.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .bg(rgb(AMBER))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(BG_VOID))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_tab = ActiveTab::Models;
+                                                cx.notify();
+                                            }))
+                                            .child("Open Models"),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .p(px(14.0))
@@ -2465,7 +2655,7 @@ impl RedaktaApp {
             .w_full()
             .overflow_y_scroll()
             .px(px(28.0))
-            .py(px(24.0))
+            .py(px(18.0))
             .child(
                 div()
                     .w_full()
@@ -2473,30 +2663,30 @@ impl RedaktaApp {
                     .mx_auto()
                     .flex()
                     .flex_col()
-                    .gap(px(18.0))
+                    .gap(px(12.0))
                     // Header
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(10.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(EMERALD))
                                     .child("NUSATERRA MODEL MANAGER · INDEPENDENT OPEN-WEIGHT MODELS"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(22.0))
+                                    .text_size(px(20.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .child("Manage Local ONNX Engines"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child(format!(
                                         "NusaTerra Workbench wraps independent open-weight models locally on your CPU. Storage folder: {}",
@@ -2507,17 +2697,17 @@ impl RedaktaApp {
                     // Hard Network Guarantee Banner
                     .child(
                         div()
-                            .p(px(16.0))
+                            .p(px(13.0))
                             .rounded(px(10.0))
                             .bg(rgb(if is_lite { AMBER_SOFT } else { EMERALD_SOFT }))
                             .border_1()
                             .border_color(rgb(if is_lite { AMBER_BORDER } else { EMERALD_BORDER }))
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(11.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(if is_lite { AMBER } else { EMERALD }))
                                     .child(if is_lite {
@@ -2528,7 +2718,7 @@ impl RedaktaApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .child(if is_lite {
                                         "This Lite executable NEVER sends telemetry, analytics, crash reports, or your documents over the network. Outbound HTTPS is strictly hardcoded to huggingface.co/nusaterra/* and ONLY triggers when you click Download below (every file is SHA-256 verified before loading). Once downloaded, unplug Wi-Fi — all scanning and redaction runs 100% offline."
@@ -2542,26 +2732,26 @@ impl RedaktaApp {
                         el.child(
                             div()
                                 .px(px(14.0))
-                                .py(px(10.0))
+                                .py(px(9.0))
                                 .rounded(px(8.0))
                                 .bg(rgb(EMERALD_SOFT))
                                 .border_1()
                                 .border_color(rgb(EMERALD_BORDER))
-                                .text_size(px(12.5))
+                                .text_size(px(12.0))
                                 .text_color(rgb(EMERALD))
                                 .child(msg),
                         )
                     })
-                    .when_some(self.model_error.clone(), |el, err| {
+                    .when_some(self.model_error.clone().or_else(|| self.vision_error.clone()), |el, err| {
                         el.child(
                             div()
                                 .px(px(14.0))
-                                .py(px(10.0))
+                                .py(px(9.0))
                                 .rounded(px(8.0))
                                 .bg(rgb(CRIMSON_SOFT))
                                 .border_1()
                                 .border_color(rgb(CRIMSON_BORDER))
-                                .text_size(px(12.5))
+                                .text_size(px(12.0))
                                 .text_color(rgb(CRIMSON))
                                 .child(err),
                         )
@@ -2569,7 +2759,7 @@ impl RedaktaApp {
                     // Model Card 1: Redakta Text (NT-004, Core)
                     .child(
                         div()
-                            .p(px(20.0))
+                            .p(px(16.0))
                             .rounded(px(10.0))
                             .bg(rgb(BG_CHROME))
                             .border_1()
@@ -2580,7 +2770,7 @@ impl RedaktaApp {
                             }))
                             .flex()
                             .flex_col()
-                            .gap(px(12.0))
+                            .gap(px(9.0))
                             .child(
                                 div()
                                     .flex()
@@ -2735,7 +2925,7 @@ impl RedaktaApp {
                     // Model Card 2: Redakta Vision (NT-005, Optional Add-on)
                     .child(
                         div()
-                            .p(px(20.0))
+                            .p(px(16.0))
                             .rounded(px(10.0))
                             .bg(rgb(BG_CHROME))
                             .border_1()
@@ -2746,7 +2936,7 @@ impl RedaktaApp {
                             }))
                             .flex()
                             .flex_col()
-                            .gap(px(12.0))
+                            .gap(px(9.0))
                             .child(
                                 div()
                                     .flex()
@@ -2907,6 +3097,8 @@ impl RedaktaApp {
         } else if self.model_busy == Some(ModelId::RedaktaText) {
             ("Downloading Redakta Text...", AMBER)
         } else if self.engine_error.is_some() {
+            ("Text: Load error (see banner)", CRIMSON)
+        } else if !self.text_model_installed {
             ("Text: Not installed (open Models)", AMBER)
         } else {
             ("Loading Redakta Text...", AMBER)

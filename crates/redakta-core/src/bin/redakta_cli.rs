@@ -12,7 +12,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
         eprintln!(
-            "Usage:\n  redakta-cli <input.pdf|jpg|png> <output.pdf|png> <model_dir> [--vision path/to/yolo11s.onnx] [--ocr auto|always|never|vision] [--min-score 0.50] [--audit report.json] [--pdfium-dir DIR]"
+            "Usage:\n  redakta-cli <input.pdf|jpg|png> <output.pdf|png> <model_dir> [--vision path/to/yolo11s.onnx] [--ocr auto|always|never|vision] [--min-score 0.50] [--audit report.json] [--pdfium-dir DIR] [--tessdata-dir DIR]"
         );
         std::process::exit(1);
     }
@@ -56,12 +56,34 @@ fn main() -> Result<()> {
                 pdfium_dir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--tessdata-dir" if i + 1 < args.len() => {
+                opts.tessdata_dir = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--include-raw-audit" => {
                 opts.include_raw_in_audit = true;
                 i += 1;
             }
             _ => {
                 i += 1;
+            }
+        }
+    }
+
+    // Auto-discover bundled tessdata alongside executable when not explicitly provided
+    if opts.tessdata_dir.is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                let mut cand = vec![
+                    parent.join("resources").join("tessdata"),
+                    parent.join("tessdata"),
+                ];
+                if let Some(contents) = parent.parent() {
+                    cand.push(contents.join("Resources").join("tessdata"));
+                }
+                if let Some(found) = cand.into_iter().find(|p| p.join("ind.traineddata").exists()) {
+                    opts.tessdata_dir = Some(found.display().to_string());
+                }
             }
         }
     }
@@ -83,7 +105,7 @@ fn main() -> Result<()> {
             anyhow::anyhow!("Image input requires --vision <path/to/yolo11s_v2_1_9m_1024.onnx>")
         })?;
         if !custom_score {
-            opts.min_score = 0.45;
+            opts.min_score = 0.35;
         }
         let mut vision = RedaktaVisionEngine::load(&vpath, 0)?;
         let scanned = scan_image_with_vision(&mut vision, &input_path, &opts)?;
@@ -94,7 +116,7 @@ fn main() -> Result<()> {
             anyhow::anyhow!("--ocr vision requires --vision <path/to/yolo11s_v2_1_9m_1024.onnx>")
         })?;
         if !custom_score {
-            opts.min_score = 0.45;
+            opts.min_score = 0.35;
         }
         let mut vision = RedaktaVisionEngine::load(&vpath, 0)?;
         let pdfium = bind_pdfium(pdfium_dir.as_deref())?;

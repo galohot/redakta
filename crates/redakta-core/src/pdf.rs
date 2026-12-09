@@ -36,6 +36,10 @@ fn sha256_prefix_12(s: &str) -> String {
     digest.iter().take(6).map(|b| format!("{:02x}", b)).collect()
 }
 
+pub fn has_pdfium_library(dir: &Path) -> bool {
+    Pdfium::pdfium_platform_library_name_at_path(dir).exists()
+}
+
 pub fn bind_pdfium(pdfium_lib_dir: Option<&Path>) -> Result<Pdfium> {
     if let Some(dir) = pdfium_lib_dir {
         let lib_path = Pdfium::pdfium_platform_library_name_at_path(dir);
@@ -579,6 +583,7 @@ pub struct ScannedPage {
     pub height_pt: f32,
     pub image: RgbImage,
     pub used_ocr: bool,
+    pub used_vision: bool,
     pub findings: Vec<ScannedFinding>,
 }
 
@@ -789,6 +794,7 @@ pub fn scan_pdf(
             height_pt: page_h,
             image: rgb_img,
             used_ocr: use_ocr,
+            used_vision: false,
             findings,
         });
     }
@@ -894,9 +900,18 @@ pub fn burn_scanned_pdf(
 
     let burn_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let total_ms = scanned.scan_elapsed_ms + burn_ms;
+    let is_vision = scanned.pages.iter().any(|p| p.used_vision);
     Ok(RedactReport {
-        tool: "redakta-rust-onnx-int8".to_string(),
-        model: "nusaterra/redakta-pdp-278m (INT8 ONNX)".to_string(),
+        tool: if is_vision {
+            "redakta-vision-rust-onnx".to_string()
+        } else {
+            "redakta-rust-onnx-int8".to_string()
+        },
+        model: if is_vision {
+            "nusaterra/redakta-vision-9m (YOLO11s v2.1 ONNX)".to_string()
+        } else {
+            "nusaterra/redakta-pdp-278m (INT8 ONNX)".to_string()
+        },
         regulation: "UU No. 27 Tahun 2022 (UU PDP)".to_string(),
         input_pdf: scanned.input_pdf.display().to_string(),
         output_pdf: output_path.display().to_string(),
@@ -992,6 +1007,7 @@ pub fn scan_pdf_with_vision(
             height_pt: page_h,
             image: rgb_img,
             used_ocr: false,
+            used_vision: true,
             findings,
         });
     }

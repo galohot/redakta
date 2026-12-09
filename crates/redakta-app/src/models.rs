@@ -181,14 +181,36 @@ pub struct DownloadProgress {
 }
 
 #[cfg(feature = "model-downloader")]
-pub fn download_model_pack<F>(model: ModelId, mut on_progress: F) -> Result<PathBuf>
+pub fn download_model_pack<F>(model: ModelId, on_progress: F) -> Result<PathBuf>
+where
+    F: FnMut(DownloadProgress),
+{
+    download_model_pack_to(model, &user_models_root(), on_progress)
+}
+
+#[cfg(feature = "model-downloader")]
+fn verify_sha256_or_delete(part_path: &Path, filename: &str, expected: &str, actual: &str) -> Result<()> {
+    if actual != expected {
+        let _ = fs::remove_file(part_path);
+        bail!(
+            "SHA-256 mismatch for {}: expected {}, got {}. Temporary file deleted.",
+            filename,
+            expected,
+            actual
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "model-downloader")]
+pub fn download_model_pack_to<F>(model: ModelId, root_dir: &Path, mut on_progress: F) -> Result<PathBuf>
 where
     F: FnMut(DownloadProgress),
 {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
-    let dest_dir = user_models_root().join(model.subdir());
+    let dest_dir = root_dir.join(model.subdir());
     fs::create_dir_all(&dest_dir)
         .with_context(|| format!("Failed to create model directory {}", dest_dir.display()))?;
 
@@ -199,7 +221,11 @@ where
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(20))
         .timeout_read(std::time::Duration::from_secs(120))
-        .user_agent("NusaTerra-Workbench/0.3.1 (Model-Downloader; Zero-Telemetry)")
+        .user_agent(concat!(
+            "NusaTerra-Workbench/",
+            env!("CARGO_PKG_VERSION"),
+            " (Model-Downloader; Zero-Telemetry)"
+        ))
         .build();
 
     for spec in files {
@@ -271,15 +297,7 @@ where
         });
 
         let actual_hex = hex::encode(hasher.finalize());
-        if actual_hex != spec.sha256 {
-            let _ = fs::remove_file(&part_path);
-            bail!(
-                "SHA-256 mismatch for {}: expected {}, got {}. Temporary file deleted.",
-                spec.filename,
-                spec.sha256,
-                actual_hex
-            );
-        }
+        verify_sha256_or_delete(&part_path, spec.filename, spec.sha256, &actual_hex)?;
 
         if final_path.exists() {
             let _ = fs::remove_file(&final_path);
@@ -347,6 +365,59 @@ mod tests {
         import_local_vision_file_to(&src_vis, &dst_vis).unwrap();
         assert!(dst_vis.exists());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "model-downloader")]
+    #[test]
+    fn sha256_mismatch_deletes_temp_part_file() {
+        let base = std::env::temp_dir().join(format!(
+            "nusaterra_sha256_reject_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let part = base.join("model_int8.onnx.part");
+        fs::write(&part, b"tampered-bytes").unwrap();
+        assert!(part.exists());
+
+        let res = verify_sha256_or_delete(
+            &part,
+            "model_int8.onnx",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        );
+        assert!(res.is_err());
+        assert!(!part.exists(), "Tampered .part file must be deleted immediately");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "model-downloader")]
+    #[test]
+    #[ignore = "Live network test against huggingface.co/nusaterra"]
+    fn live_hf_vision_download_verifies_sha256_and_loads() {
+        let base = std::env::temp_dir().join(format!(
+            "nusaterra_live_hf_vision_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let mut updates = 0usize;
+        let path = download_model_pack_to(ModelId::RedaktaVision, &base, |p| {
+            updates += 1;
+            if p.verifying || p.bytes_done == p.bytes_total {
+                eprintln!(
+                    "[live-hf] {} {}/{} verifying={}",
+                    p.current_file, p.bytes_done, p.bytes_total, p.verifying
+                );
+            }
+        })
+        .expect("Live Hugging Face Vision download should succeed and match pinned SHA-256");
+
+        assert!(updates >= 3, "Expected streaming progress callbacks");
+        assert!(path.exists(), "Downloaded Vision ONNX missing at {}", path.display());
+        let eng = redakta_core::vision::RedaktaVisionEngine::load(&path, 1)
+            .expect("Downloaded Vision ONNX should load into ONNX Runtime");
+        assert_eq!(eng.model_path(), path.as_path());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -292,6 +292,7 @@ pub fn scan_image_with_vision(
             height_pt,
             image: rgb,
             used_ocr: false,
+            used_vision: true,
             findings,
         }],
         ocr_pages: Vec::new(),
