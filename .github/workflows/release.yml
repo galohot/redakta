@@ -104,18 +104,29 @@ jobs:
           curl -fL "https://huggingface.co/nusaterra/redakta-pdp-278m/resolve/main/onnx/config.json" -o models_res/model/config.json
           curl -fL "https://huggingface.co/nusaterra/redakta-vision-9m/resolve/main/onnx/yolo11s_v2_1_9m_1024.onnx" -o models_res/vision/yolo11s_v2_1_9m_1024.onnx
 
-          # Verify pinned SHA-256 digests
-          if command -v sha256sum >/dev/null 2>&1; then
-            SHA="sha256sum"
-          else
-            SHA="shasum -a 256"
-          fi
-          $SHA -c <<'EOF'
+          # Verify pinned SHA-256 digests (portable across Linux, Windows Git Bash, and macOS)
+          cat > checksums.sha256 <<'EOF'
           c13053bacef68c1ee4d955004cf0c1e22db92cce6bf62edc3d894d07064981dc  models_res/model/model_int8.onnx
           acbd420e2269cdc1ef45332d3d5c418be4aef6b8cb5a0b7ccae0893485307153  models_res/model/tokenizer.json
           895c2fe2e612fb1e1063d3fc9f11da274fa3795ce1a35380a5d62a049dee2315  models_res/model/config.json
           cb88d5b249712257313124d224a16a251382937bc1093595acd2ba406fb8cd59  models_res/vision/yolo11s_v2_1_9m_1024.onnx
           EOF
+          python3 - <<'PY'
+          import hashlib
+          with open("checksums.sha256") as cf:
+            for line in cf:
+              line = line.strip()
+              if not line: continue
+              want, path = line.split(None, 1)
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+              got = h.hexdigest()
+              assert got == want, f"SHA-256 mismatch for {path}: got {got}, want {want}"
+              print(f"OK {path} ({got[:12]}...)")
+          PY
+          rm -f checksums.sha256
 
       - name: Bundle self-contained Tesseract OCR (Windows)
         if: runner.os == 'Windows'
